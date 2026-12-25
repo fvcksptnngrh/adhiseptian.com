@@ -1,4 +1,7 @@
 const PROFILE_URL = 'https://open.kattis.com/users/adhihi'
+const CAMPUS_PATH = '/affiliations/uksw.edu'
+const CAMPUS_URL = 'https://open.kattis.com' + CAMPUS_PATH
+const PROVINCE_URL = 'https://open.kattis.com/countries/IDN/JT'
 const CACHE_SECONDS = 6 * 60 * 60
 
 function jsonResponse(data, status, cacheControl) {
@@ -17,6 +20,33 @@ function readStat(html, label) {
   return match ? Number(match[1].replace(/,/g, '')) : null
 }
 
+function fetchPage(url) {
+  return fetch(url, {
+    headers: { 'User-Agent': 'portfolio-kattis-tracker', 'Accept': 'text/html' }
+  })
+}
+
+// Rank column of the first table row that links to the given path
+function readRowRank(html, path) {
+  const rows = html.match(/<tr[\s\S]*?<\/tr>/g) || []
+  const row = rows.find(function (r) {
+    // user rows also link to the campus, so skip them when looking for the campus itself
+    return r.includes('href="' + path + '"') && (path.startsWith('/users/') || !r.includes('href="/users/'))
+  })
+  const match = row && row.match(/<td[^>]*>\s*(\d+)\s*<\/td>/)
+  return match ? Number(match[1]) : null
+}
+
+// Extra rankings are optional: a failure hides them instead of breaking the card
+async function optionalRank(url, path) {
+  try {
+    const response = await fetchPage(url)
+    return response.ok ? readRowRank(await response.text(), path) : null
+  } catch (err) {
+    return null
+  }
+}
+
 export async function onRequest(context) {
   if (context.request.method !== 'GET') {
     return jsonResponse({ error: 'Method not allowed' }, 405)
@@ -24,14 +54,12 @@ export async function onRequest(context) {
 
   // caches is only available on Cloudflare, not in local tests
   const cache = typeof caches !== 'undefined' ? caches.default : null
-  const cacheKey = new Request(new URL('/api/kattis', context.request.url).toString())
+  const cacheKey = new Request(new URL('/api/kattis?v=2', context.request.url).toString())
   const cached = cache && await cache.match(cacheKey)
   if (cached) return cached
 
   try {
-    const response = await fetch(PROFILE_URL, {
-      headers: { 'User-Agent': 'portfolio-kattis-tracker', 'Accept': 'text/html' }
-    })
+    const response = await fetchPage(PROFILE_URL)
     if (!response.ok) {
       return jsonResponse({ error: 'Kattis is unavailable right now', upstream_status: response.status }, 502)
     }
@@ -45,8 +73,13 @@ export async function onRequest(context) {
       return jsonResponse({ error: 'Unable to read the Kattis profile' }, 502)
     }
 
+    const extra = await Promise.all([
+      optionalRank(CAMPUS_URL, '/users/adhihi'),
+      optionalRank(PROVINCE_URL, CAMPUS_PATH)
+    ])
+
     const result = jsonResponse(
-      { rank: rank, score: score, profile_url: PROFILE_URL, fetched_at: new Date().toISOString() },
+      { rank: rank, score: score, campus_rank: extra[0], campus_province_rank: extra[1], profile_url: PROFILE_URL, fetched_at: new Date().toISOString() },
       200,
       'public, max-age=' + CACHE_SECONDS
     )

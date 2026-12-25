@@ -10,6 +10,12 @@
         <OverviewCard label="Score" :value="String(stats.score)">
           <template #icon><Target :size="16" :stroke-width="2" /></template>
         </OverviewCard>
+        <OverviewCard v-if="stats.campus_rank" label="Rank at UKSW" :value="'#' + stats.campus_rank">
+          <template #icon><Medal :size="16" :stroke-width="2" /></template>
+        </OverviewCard>
+        <OverviewCard v-if="stats.campus_province_rank" label="UKSW in Central Java" :value="'#' + stats.campus_province_rank">
+          <template #icon><School :size="16" :stroke-width="2" /></template>
+        </OverviewCard>
       </div>
       <a :href="stats.profile_url" target="_blank" rel="noopener" class="kt__link">View Kattis profile →</a>
     </template>
@@ -18,11 +24,11 @@
 
 <script>
 import OverviewCard from '~/components/OverviewCard.vue'
-import { Trophy, Target } from 'lucide-vue'
+import { Trophy, Target, Medal, School } from 'lucide-vue'
 
 export default {
   name: 'KattisStats',
-  components: { OverviewCard, Trophy, Target },
+  components: { OverviewCard, Trophy, Target, Medal, School },
   data() {
     return { loading: true, stats: null, error: null }
   },
