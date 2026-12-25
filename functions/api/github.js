@@ -30,7 +30,17 @@ export async function onRequest(context) {
   }
 
   try {
-    const response = await fetch('https://api.github.com/users/' + USERNAME, { headers: headers })
+    const url = 'https://api.github.com/users/' + USERNAME
+    let response = await fetch(url, { headers: headers })
+    let authenticated = Boolean(token)
+
+    // An expired or revoked token must not break public profile stats
+    if (response.status === 401 && token) {
+      delete headers.Authorization
+      authenticated = false
+      response = await fetch(url, { headers: headers })
+    }
+
     const body = await response.json()
 
     if (!response.ok) {
@@ -56,7 +66,7 @@ export async function onRequest(context) {
       created_at: body.created_at || null,
       avatar_url: body.avatar_url || null,
       html_url: body.html_url || null,
-      authenticated: Boolean(token)
+      authenticated: authenticated
     })
   } catch (err) {
     return jsonResponse({
