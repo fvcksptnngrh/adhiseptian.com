@@ -17,16 +17,6 @@
           <template #icon><School :size="16" :stroke-width="2" /></template>
         </OverviewCard>
       </div>
-      <div v-if="stats.leaderboard && stats.leaderboard.length" class="kt__board">
-        <h3 class="kt__board-title">UKSW leaderboard</h3>
-        <ol class="kt__list">
-          <li v-for="user in stats.leaderboard" :key="user.rank + user.name" class="kt__row" :class="{ 'kt__row--me': user.me }">
-            <span class="kt__rank">#{{ user.rank }}</span>
-            <span class="kt__name">{{ user.name }}</span>
-            <span class="kt__score">{{ user.score.toFixed(1) }}</span>
-          </li>
-        </ol>
-      </div>
       <a :href="stats.profile_url" target="_blank" rel="noopener" class="kt__link">View Kattis profile →</a>
     </template>
   </div>
@@ -67,52 +57,6 @@ export default {
     display: grid;
     grid-template-columns: repeat(2, 1fr);
     gap: 10px;
-  }
-
-  &__board-title {
-    font-size: $fs-caption;
-    font-weight: 600;
-    color: $text-secondary;
-    margin-bottom: 8px;
-  }
-
-  &__list {
-    list-style: none;
-    padding: 0;
-    margin: 0;
-  }
-
-  &__row {
-    display: flex;
-    gap: 10px;
-    padding: 7px 10px;
-    border-bottom: 1px solid $border-subtle;
-    font-size: $fs-caption;
-    color: $text-primary;
-
-    &--me {
-      background: $bg-elevated;
-      border: 1px solid $accent-cyan;
-      border-radius: 8px;
-      font-weight: 700;
-    }
-  }
-
-  &__rank,
-  &__score {
-    font-family: $font-mono;
-    color: $text-secondary;
-    flex-shrink: 0;
-  }
-
-  &__rank {
-    width: 32px;
-  }
-
-  &__name {
-    flex: 1;
-    min-width: 0;
-    overflow-wrap: anywhere;
   }
 
   &__note,
