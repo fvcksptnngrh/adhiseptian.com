@@ -22,6 +22,12 @@
         <GitHubStats />
       </Block>
 
+      <!-- Kattis -->
+      <Block title="kattis" description="Competitive programming">
+        <template #icon><Trophy :size="15" :stroke-width="2" /></template>
+        <KattisStats />
+      </Block>
+
     </div>
   </div>
 </template>
@@ -31,11 +37,12 @@ import Block from '~/components/Block.vue'
 import CodingInsights from '~/components/CodingInsights.vue'
 import GitHubStats from '~/components/GitHubStats.vue'
 import EngagementStats from '~/components/EngagementStats.vue'
-import { Github } from 'lucide-vue'
+import KattisStats from '~/components/KattisStats.vue'
+import { Github, Trophy } from 'lucide-vue'
 
 export default {
   name: 'DashboardPage',
-  components: { Block, CodingInsights, GitHubStats, EngagementStats, Github },
+  components: { Block, CodingInsights, GitHubStats, EngagementStats, KattisStats, Github, Trophy },
   head() {
     return {
       title: 'Dashboard — Adhi Septian Nugroho',
