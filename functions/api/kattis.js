@@ -54,7 +54,7 @@ export async function onRequest(context) {
 
   // caches is only available on Cloudflare, not in local tests
   const cache = typeof caches !== 'undefined' ? caches.default : null
-  const cacheKey = new Request(new URL('/api/kattis?v=2', context.request.url).toString())
+  const cacheKey = new Request(new URL('/api/kattis?v=5', context.request.url).toString())
   const cached = cache && await cache.match(cacheKey)
   if (cached) return cached
 
@@ -81,7 +81,8 @@ export async function onRequest(context) {
     const result = jsonResponse(
       { rank: rank, score: score, campus_rank: extra[0], campus_province_rank: extra[1], profile_url: PROFILE_URL, fetched_at: new Date().toISOString() },
       200,
-      'public, max-age=' + CACHE_SECONDS
+      // browsers revalidate quickly; Cloudflare keeps it longer, unless a ranking is missing
+      'public, max-age=60, s-maxage=' + (extra[0] && extra[1] ? CACHE_SECONDS : 60)
     )
     if (cache) context.waitUntil(cache.put(cacheKey, result.clone()))
     return result

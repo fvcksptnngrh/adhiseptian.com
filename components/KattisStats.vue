@@ -34,7 +34,7 @@ export default {
   },
   async mounted() {
     try {
-      const res = await fetch('/api/kattis')
+      const res = await fetch('/api/kattis', { cache: 'no-cache' })
       const data = await res.json()
       if (!res.ok || data.error) throw new Error(data.error)
       this.stats = data
