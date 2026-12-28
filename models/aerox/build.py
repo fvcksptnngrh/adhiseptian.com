@@ -1,0 +1,1620 @@
+#!/usr/bin/env python3
+"""Yamaha Aerox 155 (teal and black, slammed), modelled in code from five photos.
+
+    pip install bpy pillow
+    python build.py                        # writes aerox.blend and aerox.glb here
+    python build.py --render previews      # also renders the preview views
+    python build.py --plate "AB 1234 CD" --plate-date "01·30"
+    python build.py --drop 0 --bar-drop 0  # ride height and handlebar as in the photos
+
+The GLB holds the nodes body, front_wheel, rear_wheel (origins on the axles) and
+side_stand (folded up; set its rotation to zero to put it down), plus a looping
+"roll" animation that turns both wheels once a second.
+
+Metres, Z up, the bike faces +X, both tyres stand on Z = 0.  While modelling, the
+rear axle is at x = 0; the finished bike is centred on its wheelbase.
+
+The body panels are built on points triangulated from the photos: the five cameras
+and the corners of the panels were solved together (wheelbase fixed at the stock
+1.35 m), so the shape and the low stance are measured rather than guessed.  The
+photos are not needed to build.
+
+On top of that the owner asked for it lower still, without the air filter box,
+and with "double Bi-LED, sipit" headlights: a masked lens, slim lit brows and a
+ringed projector each side of the nose tip.
+--drop (millimetres) lets the body down onto its wheels, the fork sliding up
+through the clamps and the engine unit swinging on shortened rear shocks, and
+--bar-drop pushes the handlebar down onto the front of the body.
+"""
+import argparse
+import math
+import os
+import tempfile
+
+import bpy  # must come first: it provides bmesh and mathutils
+import bmesh
+import numpy as np
+from mathutils import Matrix, Vector
+from mathutils.bvhtree import BVHTree
+from PIL import Image, ImageDraw, ImageFont
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+WHEELBASE = 1.35
+# tyres and rims as (outer radius, width) and (flange radius, width)
+FRONT_TYRE, FRONT_RIM = (0.250, 0.076), (0.201, 0.052)
+REAR_TYRE, REAR_RIM = (0.257, 0.094), (0.204, 0.068)
+FRONT_HUB = Vector((WHEELBASE, 0.0, FRONT_TYRE[0]))
+REAR_HUB = Vector((0.0, 0.0, REAR_TYRE[0]))
+RAKE = math.radians(26.5)
+AXIS = Vector((-math.sin(RAKE), 0.0, math.cos(RAKE)))  # up the fork
+BACK = Vector((-math.cos(RAKE), 0.0, -math.sin(RAKE)))  # from the fork towards the frame
+
+
+def V(x, y, z):
+    return Vector((x, y, z))
+
+
+# ------------------------------------------------------------- measured points
+# (x, y, z) on the left side (y >= 0), triangulated from the photos.
+
+P = {
+    # nose: black insert and the teal cowl beside it
+    "v_tip": (1.446, 0.0, 0.557), "ins_tip": (1.371, 0.0, 0.659), "ins_side": (1.330, 0.063, 0.694),
+    "ins_top": (1.229, 0.088, 0.778), "ins_c1": (1.292, 0.0, 0.735), "ins_c2": (1.208, 0.0, 0.793),
+    "ins_c3": (1.165, 0.0, 0.782), "k1": (1.325, 0.130, 0.698), "k2": (1.226, 0.176, 0.762),
+    "cowl_ftop": (1.207, 0.119, 0.787), "cowl_rtop": (1.058, 0.210, 0.786), "cowl_rear": (1.006, 0.212, 0.758),
+    "cowl_mid": (1.145, 0.224, 0.695), "cowl_rlow": (1.261, 0.208, 0.669),
+    # headlight and its light strip
+    "drl_tip": (1.211, 0.211, 0.736), "drl_1": (1.300, 0.157, 0.669), "drl_2": (1.378, 0.081, 0.622),
+    "hl_rlow": (1.330, 0.205, 0.634), "hl_low": (1.383, 0.106, 0.532), "hl_front": (1.419, 0.022, 0.560),
+    "hl_inner": (1.441, 0.040, 0.582),
+    # side wing and the blade behind its vent
+    "wing_front": (1.430, 0.147, 0.537), "wing_ftop": (1.342, 0.264, 0.623), "wing_peak": (1.075, 0.240, 0.572),
+    "vent_top": (1.148, 0.254, 0.546), "vent_mid": (1.044, 0.260, 0.408), "wing_rear": (1.006, 0.252, 0.385),
+    "wing_heel": (1.048, 0.215, 0.143), "wing_toe": (1.111, 0.146, 0.086),
+    "crease_a": (1.346, 0.260, 0.529), "crease_b": (1.165, 0.268, 0.482), "crease_c": (1.112, 0.262, 0.370),
+    "well_a": (1.325, 0.162, 0.481), "well_b": (1.150, 0.149, 0.352), "well_c": (1.129, 0.184, 0.245),
+    "lamp_front": (1.298, 0.180, 0.462), "lamp_rear": (1.226, 0.240, 0.411),
+    "blade_top": (1.088, 0.262, 0.558), "blade_rear": (0.975, 0.250, 0.445), "blade_low": (0.989, 0.234, 0.382),
+    # floor boards and belly
+    "mat_front": (0.992, 0.192, 0.141), "mat_rear": (0.544, 0.201, 0.285), "belly_front": (1.042, 0.207, 0.118),
+    "belly_rear": (0.656, 0.140, 0.093),
+    # tail
+    "teal_front": (0.476, 0.180, 0.559), "teal_kink": (0.276, 0.155, 0.729), "teal_tip": (-0.076, 0.040, 0.817),
+    "teal_low": (0.231, 0.142, 0.633),
+    "peg_top": (0.440, 0.225, 0.437), "peg_low": (0.538, 0.221, 0.362),
+    # handlebar cover and screen
+    "rim_low": (0.928, 0.0, 0.835), "rim_top": (1.022, 0.156, 0.933), "scr_top": (1.014, 0.114, 0.944),
+    "visor_top": (1.004, 0.057, 0.988), "visor_low": (1.194, 0.0, 0.836),
+}
+
+# smooth curves fitted to the photos (Catmull-Rom control points)
+DRL = [(1.449, 0.0, 0.557), (1.378, 0.081, 0.622), (1.300, 0.157, 0.669), (1.211, 0.211, 0.736)]
+FENDER_TOP = [(1.580, 0.0, 0.398), (1.471, 0.0, 0.475), (1.370, 0.0, 0.512), (1.274, 0.0, 0.513), (1.189, 0.0, 0.486)]
+FENDER_LOW = [(1.562, 0.036, 0.394), (1.473, 0.079, 0.420), (1.382, 0.089, 0.440), (1.287, 0.092, 0.430),
+              (1.193, 0.085, 0.442)]
+HUGGER = [(0.016, 0.091, 0.590), (-0.082, 0.093, 0.524), (-0.152, 0.086, 0.449), (-0.232, 0.070, 0.385),
+          (-0.308, 0.036, 0.318)]
+# seat stations: x, top centre z, crease half width, crease z, bottom half width, bottom z
+SEAT = [(0.832, 0.606, 0.030, 0.592, 0.040, 0.534), (0.805, 0.625, 0.052, 0.608, 0.066, 0.516),
+        (0.740, 0.637, 0.064, 0.624, 0.084, 0.506), (0.600, 0.663, 0.109, 0.640, 0.136, 0.513),
+        (0.460, 0.698, 0.158, 0.671, 0.167, 0.566), (0.340, 0.743, 0.169, 0.721, 0.168, 0.656),
+        (0.200, 0.789, 0.127, 0.776, 0.146, 0.744), (0.050, 0.830, 0.056, 0.814, 0.064, 0.790),
+        (0.030, 0.828, 0.030, 0.815, 0.040, 0.798)]
+
+
+# outlines and feature lines that run in one sweep through several of the points
+EDGE_DRL = ("v_tip", "drl_2", "drl_1", "drl_tip")
+EDGE_LENS = ("hl_front", "hl_low", "hl_rlow", "drl_tip")
+EDGE_INSERT = ("ins_tip", "ins_side", "ins_top")
+EDGE_RIDGE = ("ins_side", "k1", "k2", "cowl_rtop")
+EDGE_WING_TOP = ("wing_front", "wing_ftop", "wing_peak")
+EDGE_WING_RIDGE = ("wing_front", "crease_a", "crease_b", "vent_top")
+EDGE_TAIL_TOP = ("teal_front", "teal_kink", (0.085, 0.112, 0.778), "teal_tip")
+EDGE_TAIL_LOW = ("teal_front", "teal_low", (0.062, 0.122, 0.712), (-0.090, 0.072, 0.784))
+
+
+def p(name):
+    return Vector(P[name])
+
+
+# ------------------------------------------------------------------ textures
+
+def font(size):
+    return ImageFont.load_default(size=size)
+
+
+def carbon_image(size=256, cell=16):
+    image = Image.new("RGB", (size, size), (26, 27, 29))
+    d = ImageDraw.Draw(image)
+    for i in range(size // cell):
+        for j in range(size // cell):
+            x, y = i * cell, j * cell
+            if (i + j) % 4 < 2:
+                for k in range(0, cell, 4):
+                    d.line([(x + k + 1, y), (x + k + 1, y + cell - 1)], fill=(56, 58, 62), width=2)
+            else:
+                for k in range(0, cell, 4):
+                    d.line([(x, y + k + 1), (x + cell - 1, y + k + 1)], fill=(40, 41, 44), width=2)
+    return image
+
+
+def plate_image(number, date, w=500, h=250):
+    """A white Indonesian motorcycle plate with black lettering."""
+    image = Image.new("RGB", (w, h), (232, 232, 228))
+    d = ImageDraw.Draw(image)
+    d.rounded_rectangle([6, 6, w - 7, h - 7], radius=14, outline=(20, 20, 22), width=5)
+
+    def write(text, x, y, size, room):
+        f = font(size)
+        while f.getlength(text) > room and size > 10:
+            size -= 4
+            f = font(size)
+        d.text((x, y), text, font=f, anchor="mm", fill=(22, 22, 24), stroke_width=max(1, size // 30),
+               stroke_fill=(22, 22, 24))
+
+    write(number, w / 2, h * 0.36, 130, w - 50)
+    write(date, w * 0.68, h * 0.76, 66, w * 0.5)
+    return image
+
+
+# ----------------------------------------------------------------- materials
+
+def linear(hex_rgb):
+    out = []
+    for i in (0, 2, 4):
+        c = int(hex_rgb[i:i + 2], 16) / 255
+        out.append(c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4)
+    return out
+
+
+def material(name, rgb, metal=0.0, rough=0.4, coat=0.0, glow=None):
+    m = bpy.data.materials.new(name)
+    if not m.node_tree:  # Blender 4.x
+        m.use_nodes = True
+    bsdf = m.node_tree.nodes["Principled BSDF"]
+    bsdf.inputs["Base Color"].default_value = (*linear(rgb), 1)
+    bsdf.inputs["Metallic"].default_value = metal
+    bsdf.inputs["Roughness"].default_value = rough
+    bsdf.inputs["Coat Weight"].default_value = coat
+    if glow:
+        bsdf.inputs["Emission Color"].default_value = (*linear(glow[0]), 1)
+        bsdf.inputs["Emission Strength"].default_value = glow[1]
+    return m
+
+
+def textured(name, image, folder, metal=0.0, rough=0.4, coat=0.0, extension="EXTEND"):
+    path = os.path.join(folder, name.replace(" ", "_") + ".png")
+    image.save(path, optimize=True)
+    m = material(name, "ffffff", metal, rough, coat)
+    nodes, links = m.node_tree.nodes, m.node_tree.links
+    tex = nodes.new("ShaderNodeTexImage")
+    tex.image = bpy.data.images.load(path)
+    tex.image.pack()
+    tex.extension = extension
+    links.new(tex.outputs["Color"], nodes["Principled BSDF"].inputs["Base Color"])
+    return m
+
+
+class Materials:
+    def __init__(self, tex_dir, plate, plate_date):
+        self.teal = material("tosca metallic paint", "35b39e", metal=0.58, rough=0.25, coat=1.0)
+        self.black = material("gloss black paint", "08090a", rough=0.14, coat=1.0)
+        self.matte = material("matte black plastic", "121314", rough=0.52)
+        self.lining = material("inner lining", "0a0a0b", rough=0.75)
+        self.seat = material("seat fabric", "151619", rough=0.82)
+        self.stitch = material("seat stitching", "45474c", rough=0.7)
+        self.rubber = material("rubber", "0d0d0e", rough=0.86)
+        self.tyre = material("tyre rubber", "101011", rough=0.72)
+        self.polished = material("polished alloy", "d3d1cb", metal=1.0, rough=0.16)
+        self.chrome = material("chrome", "e2e1dc", metal=1.0, rough=0.07)
+        self.alu = material("cast alloy", "8e8d89", metal=0.9, rough=0.45)
+        self.engine = material("engine black", "19191b", metal=0.4, rough=0.46)
+        self.frame = material("frame black", "0c0c0e", metal=0.3, rough=0.25, coat=0.5)
+        self.lens = material("headlight mask", "07090c", metal=0.3, rough=0.05, coat=1.0)
+        self.guide = material("lit light guide", "eef4ff", rough=0.25, coat=1.0, glow=("eaf2ff", 1.0))
+        self.biled = material("Bi-LED lens", "a9c0da", metal=0.7, rough=0.02, coat=1.0, glow=("cfe0ff", 0.3))
+        self.smoke = material("smoked lamp lens", "565b61", metal=0.6, rough=0.1, coat=1.0)
+        self.visor = material("smoked screen", "0a1012", metal=0.15, rough=0.015, coat=1.0)
+        self.gauge = material("instrument glass", "8b959b", metal=0.55, rough=0.08, coat=1.0)
+        self.red = material("tail light lens", "7a0a12", metal=0.35, rough=0.06, coat=1.0)
+        self.reflector = material("red reflector", "a80c13", rough=0.14, coat=1.0)
+        self.dark = material("holes", "040404", rough=0.9)
+        self.blue = material("blue badge", "1d55a8", metal=0.3, rough=0.3, coat=0.8)
+        self.gold = material("logo gold", "b79c66", metal=1.0, rough=0.28)
+        self.spring = material("spring black", "111214", metal=0.7, rough=0.3)
+        self.carbon = textured("carbon fibre", carbon_image(), tex_dir, metal=0.3, rough=0.22, coat=1.0,
+                               extension="REPEAT")
+        self.plate = textured("number plate", plate_image(plate, plate_date), tex_dir, rough=0.35, coat=0.3)
+
+
+# ------------------------------------------------------------------ geometry
+
+MODEL = None  # collection every part is linked into
+WHEELS = {}  # node name -> (hub, parts that spin with it)
+STAND = []  # parts of the side stand
+EXTRA_DROP = 0.055  # default for --drop: this much lower than in the photos
+EXTRA_BAR_DROP = 0.048  # default for --bar-drop: the handlebar comes this much closer to the body
+DROP = 0.0  # how far the body sits below where it was in the photos (build() sets it)
+BAR_DROP = 0.0  # how much further the handlebar sits down on the body (build() sets it)
+
+STAND_PIVOT = V(0.62, 0.150, 0.168)  # at photo height; it goes down with the body
+STAND_FOOT = V(0.66, 0.300, 0.010)
+ENGINE_PIVOT_X = 0.515  # where the engine unit hangs on the frame
+
+
+def added_since(before):
+    return [o for o in MODEL.objects if o not in before]
+
+
+def sprung(before, extra=0.0):
+    """Let everything added since `before` down with the body (and `extra` further)."""
+    for ob in added_since(before):
+        ob.location.z -= DROP + extra
+
+
+def swing():
+    """The turn about the rear axle that lets the engine pivot down by DROP."""
+    return (Matrix.Translation(REAR_HUB) @ Matrix.Rotation(math.asin(DROP / ENGINE_PIVOT_X), 4, "Y")
+            @ Matrix.Translation(-REAR_HUB))
+
+
+def swung(before):
+    """Swing the engine unit added since `before`."""
+    bpy.context.view_layer.update()
+    turn = swing()
+    for ob in added_since(before):
+        ob.matrix_world = turn @ ob.matrix_world
+
+
+def clear_of_tyre(q, hub, size, gap):
+    """Push a point of a panel out of a tyre's way."""
+    radius, width = size
+    share = min(1.0, max(0.0, (width / 2 + 0.045 - abs(q.y)) / 0.03))
+    d = V(q.x - hub.x, 0.0, q.z - hub.z)
+    room = radius + gap
+    return q if d.length >= room or not share else q + d.normalized() * (room - d.length) * share
+
+
+def link_mesh(name, me, sharp=38):
+    me.shade_smooth()
+    me.set_sharp_from_angle(angle=math.radians(sharp))
+    ob = bpy.data.objects.new(name, me)
+    MODEL.objects.link(ob)
+    return ob
+
+
+def mesh_object(name, verts, faces, mats, face_mats=None, face_uvs=None, sharp=38, recalc=True):
+    me = bpy.data.meshes.new(name)
+    me.from_pydata([tuple(v) for v in verts], [], faces)
+    for m in mats if isinstance(mats, (list, tuple)) else [mats]:
+        me.materials.append(m)
+    if face_mats:
+        for poly, index in zip(me.polygons, face_mats):
+            poly.material_index = index
+    if face_uvs:
+        layer = me.uv_layers.new(name="UVMap")
+        for poly, uvs in zip(me.polygons, face_uvs):
+            for loop, uv in zip(poly.loop_indices, uvs):
+                layer.uv[loop].vector = uv
+    if recalc:
+        bm = bmesh.new()
+        bm.from_mesh(me)
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+        bm.to_mesh(me)
+        bm.free()
+    return link_mesh(name, me, sharp)
+
+
+def bevelled(ob, width, angle=32, segments=2):
+    mod = ob.modifiers.new("bevel", "BEVEL")
+    mod.width, mod.segments, mod.limit_method = width, segments, "ANGLE"
+    mod.angle_limit = math.radians(angle)
+    return ob
+
+
+def orient(verts, tris, inward):
+    """Make neighbouring triangles agree, then turn every connected sheet outwards."""
+    edges = {}
+    for t, f in enumerate(tris):
+        for a, b in zip(f, f[1:] + f[:1]):
+            edges.setdefault(frozenset((a, b)), []).append(t)
+    done = [False] * len(tris)
+    for seed in range(len(tris)):
+        if done[seed]:
+            continue
+        done[seed] = True
+        sheet, todo = [seed], [seed]
+        while todo:
+            t = todo.pop()
+            for a, b in zip(tris[t], tris[t][1:] + tris[t][:1]):
+                found = edges[frozenset((a, b))]
+                if len(found) != 2:
+                    continue
+                other = found[0] + found[1] - t
+                if done[other]:
+                    continue
+                g = tris[other]
+                if (a, b) in zip(g, g[1:] + g[:1]):  # the same way round: they disagree
+                    tris[other] = g[::-1]
+                done[other] = True
+                sheet.append(other)
+                todo.append(other)
+        score = 0.0
+        for t in sheet:
+            a, b, c = (verts[i] for i in tris[t])
+            middle = (a + b + c) / 3
+            score += (b - a).cross(c - a).dot(middle - inward(middle))
+        if score < 0:
+            for t in sheet:
+                tris[t] = tris[t][::-1]
+
+
+def fair_surface(verts, tris, loose, creases, sharp, n=6, crown=0.0, hold=1500.0):
+    """Fill flat triangles with a smooth surface close to their corners.
+
+    Outline edges, the listed creases and folds sharper than `sharp` degrees stay
+    straight and crisp.  Everywhere else a finer mesh is relaxed until its
+    curvature varies as little as it can: a thin plate, drawn towards the corner
+    points (not those in `loose`) with the strength `hold`, so that a point
+    measured a few millimetres out does not leave a dent.  crown puffs the middle
+    of each region out by up to that much.  Returns (verts, triangles, hard edges).
+    """
+    normal_of = [(verts[b] - verts[a]).cross(verts[c] - verts[a]).normalized() for a, b, c in tris]
+    edges = {}
+    for t, f in enumerate(tris):
+        for a, b in zip(f, f[1:] + f[:1]):
+            edges.setdefault(frozenset((a, b)), []).append(t)
+    limit = math.cos(math.radians(sharp))
+    hard = {e for e, found in edges.items()
+            if len(found) != 2 or e in creases or normal_of[found[0]].dot(normal_of[found[1]]) < limit}
+
+    out, index, fine, out_hard, crisp, pinned = [], {}, [], set(), set(), set()
+
+    def vid(t, i, j):
+        """Point (i, j) of triangle t; named by what it lies on, so neighbours share it exactly."""
+        f = tris[t]
+        weights = [(f[k], w) for k, w in enumerate((n - i - j, i, j)) if w]
+        key = tuple(sorted(weights)) if len(weights) < 3 else (t, i, j)
+        if key not in index:
+            index[key] = len(out)
+            out.append(sum((verts[v] * (w / n) for v, w in weights), Vector()))
+        return index[key]
+
+    for t, f in enumerate(tris):
+        at = {(i, j): vid(t, i, j) for i in range(n + 1) for j in range(n + 1 - i)}
+        for i in range(n):
+            for j in range(n - i):
+                fine.append([at[(i, j)], at[(i + 1, j)], at[(i, j + 1)]])
+                if i + j < n - 1:
+                    fine.append([at[(i + 1, j)], at[(i + 1, j + 1)], at[(i, j + 1)]])
+        for ka, kb, path in ((0, 1, [(k, 0) for k in range(n + 1)]), (1, 2, [(n - k, k) for k in range(n + 1)]),
+                             (2, 0, [(0, n - k) for k in range(n + 1)])):
+            if frozenset((f[ka], f[kb])) in hard:
+                crisp |= {at[q] for q in path}
+                out_hard |= {frozenset((at[u], at[w])) for u, w in zip(path, path[1:])}
+        pinned |= {at[q] for q, v in zip(((0, 0), (n, 0), (0, n)), f) if v not in loose}
+
+    # the Laplacian of the flat mesh (cotangent weights), scaled by the area around each point
+    count = len(out)
+    x = np.array([tuple(q) for q in out])
+    stiff, area = np.zeros((count, count)), np.full(count, 1e-12)
+    for f in fine:
+        for k in range(3):
+            i, j, o = f[k], f[(k + 1) % 3], f[(k + 2) % 3]
+            u, v = x[i] - x[o], x[j] - x[o]
+            double = np.linalg.norm(np.cross(u, v))
+            weight = 0.5 * u.dot(v) / max(double, 1e-12)
+            stiff[i, j] -= weight
+            stiff[j, i] -= weight
+            stiff[i, i] += weight
+            stiff[j, j] += weight
+            area[o] += double / 6
+    lap = stiff / np.sqrt(area)[:, None]
+    inside = [i for i in range(count) if i not in crisp]
+    fixed = sorted(crisp)
+    if inside:
+        near = lap[np.ix_(inside, inside)]
+        weight = np.array([hold if i in pinned else 0.0 for i in inside])
+        x[inside] = np.linalg.solve(near.T @ near + np.diag(weight),
+                                    weight[:, None] * x[inside] - near.T @ (lap[np.ix_(inside, fixed)] @ x[fixed]))
+    if crown and inside:
+        height = np.zeros(count)
+        height[inside] = np.linalg.solve(stiff[np.ix_(inside, inside)], area[inside])
+        normals = np.zeros((count, 3))
+        for a, b, c in fine:
+            normals[[a, b, c]] += np.cross(x[b] - x[a], x[c] - x[a])
+        normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-12)
+        x += normals * (height / height.max())[:, None] * crown
+    return [Vector(q) for q in x], fine, out_hard
+
+
+def skin(name, faces, mat, thick=0.004, mirror=True, bevel=0.0016, core=None, sharp=34, uv=None, creases=(),
+         fine=6, crown=0.0, curves=()):
+    """A thin panel over faces given as lists of points or point names.
+
+    The sheet is faired (see fair_surface), turned to look away from the middle of
+    the bike and given a thickness inwards.  mirror adds the right-hand copy;
+    creases are pairs of points whose edge stays crisp, and the edges between
+    successive points of each of the curves bow along a spline.
+    """
+    def pt(q):
+        return p(q) if isinstance(q, str) else Vector(q)
+
+    def key(q):
+        return (round(q.x, 4), round(q.y, 4), round(q.z, 4))
+
+    between, steps = {}, 5
+    for curve in curves:
+        ctrl = [pt(q) for q in curve]
+        dense, _ = spline(ctrl, [0] * len(ctrl), steps)
+        for i, (a, b) in enumerate(zip(ctrl, ctrl[1:])):
+            part = dense[i * steps + 1:(i + 1) * steps]
+            between[key(a), key(b)], between[key(b), key(a)] = part, part[::-1]
+
+    def chain(f, closed=True):
+        out = []
+        for a, b in zip(f, f[1:] + f[:1] if closed else f[1:]):
+            out += [a] + between.get((key(a), key(b)), [])
+        return out if closed else out + [f[-1]]
+
+    polys = [chain([pt(q) for q in f]) for f in faces]
+    lines = []
+    for a, b in creases:
+        run = chain([pt(a), pt(b)], closed=False)
+        lines += list(zip(run, run[1:]))
+    if mirror:
+        polys += [[V(q.x, -q.y, q.z) for q in reversed(f)] for f in polys
+                  if any(abs(q.y) > 1e-6 for q in f)]
+        lines += [(V(a.x, -a.y, a.z), V(b.x, -b.y, b.z)) for a, b in lines]
+    verts, index, out, loose = [], {}, [], set()
+
+    def vid(q):
+        key = (round(q.x, 4), round(q.y, 4), round(q.z, 4))
+        if key not in index:
+            index[key] = len(verts)
+            verts.append(q.copy())
+        return index[key]
+
+    for f in polys:
+        ids = []
+        for q in f:
+            i = vid(q)
+            if i not in ids:
+                ids.append(i)
+        if len(ids) < 3:
+            continue
+        if len(ids) > 4:  # fan from the middle, which is free to settle
+            c = len(verts)
+            verts.append(sum((verts[i] for i in ids), Vector()) / len(ids))
+            loose.add(c)
+            out += [[ids[i], ids[(i + 1) % len(ids)], c] for i in range(len(ids))]
+        elif len(ids) == 4:
+            a, b, c, d = ids
+            if (verts[a] - verts[c]).length <= (verts[b] - verts[d]).length:
+                out += [[a, b, c], [a, c, d]]
+            else:
+                out += [[a, b, d], [b, c, d]]
+        else:
+            out.append(ids)
+
+    for part in between.values():
+        for q in part:
+            for r in (q, V(q.x, -q.y, q.z)):
+                if key(r) in index:
+                    loose.add(index[key(r)])
+    orient(verts, out, lambda q: Vector(core) if core else V(min(1.2, max(0.0, q.x - 0.14)), 0.0, 0.47))
+    crease_ids = {frozenset((vid(a), vid(b))) for a, b in lines}
+    verts, out, hard = fair_surface(verts, out, loose, crease_ids, sharp, fine, crown)
+
+    n = len(verts)
+    normals = [Vector() for _ in range(n)]
+    for f in out:
+        a, b, c = verts[f[0]], verts[f[1]], verts[f[2]]
+        nrm = (b - a).cross(c - a)
+        for i in f:
+            normals[i] += nrm
+    inner = [verts[i] - (normals[i].normalized() if normals[i].length else V(0, 0, 0)) * thick for i in range(n)]
+    faces_out = [list(f) for f in out] + [[i + n for i in reversed(f)] for f in out]
+    edges = {}
+    for f in out:
+        for a, b in zip(f, f[1:] + f[:1]):
+            edges.setdefault(frozenset((a, b)), []).append((a, b))
+    for found in edges.values():
+        if len(found) == 1:
+            a, b = found[0]
+            faces_out.append([b, a, a + n, b + n])
+    uvs = None
+    if uv:
+        uvs = [[uv((verts + inner)[i]) for i in f] for f in faces_out]
+    ob = mesh_object(name, verts + inner, faces_out, mat, face_uvs=uvs, sharp=60, recalc=False)
+    flags = ob.data.attributes.get("sharp_edge") or ob.data.attributes.new("sharp_edge", "BOOLEAN", "EDGE")
+    for edge in ob.data.edges:
+        a, b = edge.vertices
+        if frozenset((a % n, b % n)) in hard or (a < n) != (b < n):
+            flags.data[edge.index].value = True
+    if bevel:
+        bevelled(ob, bevel, 50)
+    return ob
+
+
+def spline(pts, radii, n):
+    q = [pts[0]] + pts + [pts[-1]]
+    q[0] = 2 * pts[0] - pts[1]
+    q[-1] = 2 * pts[-1] - pts[-2]
+    out, rad = [], []
+    for i in range(len(pts) - 1):
+        p0, p1, p2, p3 = q[i:i + 4]
+        for k in range(n):
+            t = k / n
+            out.append(0.5 * (2 * p1 + (p2 - p0) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t * t
+                              + (3 * p1 - p0 - 3 * p2 + p3) * t ** 3))
+            rad.append(radii[i] + (radii[i + 1] - radii[i]) * t)
+    return out + [pts[-1]], rad + [radii[-1]]
+
+
+def curve_points(ctrl, n):
+    """n + 1 points spread evenly by parameter along a Catmull-Rom curve."""
+    dense, _ = spline([Vector(c) for c in ctrl], [0] * len(ctrl), 40)
+    return [dense[round(i * (len(dense) - 1) / n)] for i in range(n + 1)]
+
+
+def tube(name, points, radius, mat, sides=14, smooth=0, squash=1.0):
+    pts = [Vector(q) for q in points]
+    radii = list(radius) if isinstance(radius, (list, tuple)) else [radius] * len(pts)
+    if smooth:
+        pts, radii = spline(pts, radii, smooth)
+    verts, normal = [], None
+    for i, q in enumerate(pts):
+        t = (pts[min(i + 1, len(pts) - 1)] - pts[max(i - 1, 0)]).normalized()
+        normal = t.orthogonal() if normal is None else normal - t * normal.dot(t)
+        normal.normalize()
+        binormal = t.cross(normal)
+        for k in range(sides):
+            a = 2 * math.pi * k / sides
+            verts.append(q + (normal * math.cos(a) + binormal * math.sin(a) * squash) * radii[i])
+    faces = []
+    for i in range(len(pts) - 1):
+        for k in range(sides):
+            a, b = i * sides + k, i * sides + (k + 1) % sides
+            faces.append([a, b, b + sides, a + sides])
+    faces.append(list(range(sides))[::-1])
+    faces.append(list(range((len(pts) - 1) * sides, len(pts) * sides)))
+    return mesh_object(name, verts, faces, mat, sharp=45)
+
+
+def cyl(name, a, b, r, mat, r2=None, sides=20):
+    return tube(name, [a, b], [r, r if r2 is None else r2], mat, sides)
+
+
+def revolve(name, profile, centre, mat, seg=96, closed=True, displace=None, sharp=38):
+    """Spin a (radius, y) profile round an axle along Y through centre."""
+    m = len(profile)
+    verts = []
+    for i in range(seg):
+        a = 2 * math.pi * i / seg
+        for r, y in profile:
+            if displace:
+                r += displace(i, r, y)
+            verts.append((centre[0] + r * math.cos(a), centre[1] + y, centre[2] + r * math.sin(a)))
+    faces = []
+    for i in range(seg):
+        k = (i + 1) % seg
+        for j in range(m if closed else m - 1):
+            jj = (j + 1) % m
+            faces.append([i * m + j, k * m + j, k * m + jj, i * m + jj])
+    return mesh_object(name, verts, faces, mat, sharp=sharp)
+
+
+def lathe(name, centre, axis, profile, mat, seg=48, sharp=38):
+    """Spin a (radius, distance along axis) profile round any axis."""
+    axis = Vector(axis).normalized()
+    e1 = axis.orthogonal().normalized()
+    e2 = axis.cross(e1)
+    m = len(profile)
+    verts = []
+    for i in range(seg):
+        a = 2 * math.pi * i / seg
+        d = e1 * math.cos(a) + e2 * math.sin(a)
+        verts += [Vector(centre) + axis * t + d * r for r, t in profile]
+    faces = [[i * m + j, (i + 1) % seg * m + j, (i + 1) % seg * m + j + 1, i * m + j + 1]
+             for i in range(seg) for j in range(m - 1)]
+    return mesh_object(name, verts, faces, mat, sharp=sharp)
+
+
+def from_bmesh(name, bm, mat, centre, rot):
+    me = bpy.data.meshes.new(name)
+    bm.to_mesh(me)
+    bm.free()
+    me.materials.append(mat)
+    ob = link_mesh(name, me, 40)
+    ob.location, ob.rotation_euler = centre, rot
+    return ob
+
+
+def box(name, centre, size, mat, rot=(0, 0, 0), bevel=0.005):
+    bm = bmesh.new()
+    bmesh.ops.create_cube(bm, size=1)
+    bmesh.ops.scale(bm, vec=size, verts=bm.verts)
+    if bevel:
+        bmesh.ops.bevel(bm, geom=list(bm.edges), offset=bevel, segments=3, affect="EDGES", profile=0.5)
+    return from_bmesh(name, bm, mat, centre, rot)
+
+
+def beam(name, a, b, width, height, mat, bevel=0.004):
+    """A box whose length runs from a to b."""
+    a, b = Vector(a), Vector(b)
+    d = b - a
+    return box(name, (a + b) / 2, (d.length, width, height), mat, d.to_track_quat("X", "Z").to_euler(), bevel)
+
+
+def ellipsoid(name, centre, radii, mat, rot=(0, 0, 0), seg=24):
+    bm = bmesh.new()
+    bmesh.ops.create_uvsphere(bm, u_segments=seg, v_segments=seg // 2, radius=1)
+    bmesh.ops.scale(bm, vec=radii, verts=bm.verts)
+    return from_bmesh(name, bm, mat, centre, rot)
+
+
+def spring(name, a, b, radius, wire, turns, mat):
+    a, b = Vector(a), Vector(b)
+    axis = b - a
+    e1 = axis.orthogonal().normalized()
+    e2 = axis.normalized().cross(e1)
+    n = int(turns * 16)
+    pts = []
+    for i in range(n + 1):
+        angle = 2 * math.pi * turns * i / n
+        pts.append(a + axis * (i / n) + (e1 * math.cos(angle) + e2 * math.sin(angle)) * radius)
+    tube(name, pts, wire, mat, sides=8)
+
+
+def prism(name, poly, y, thickness, mat, bevel=0.0025):
+    """A side-view (x, z) outline pushed out to a thickness along Y."""
+    n = len(poly)
+    verts = [(x, y + d, z) for d in (-thickness / 2, thickness / 2) for x, z in poly]
+    faces = [list(range(n)), list(range(n, 2 * n))[::-1]]
+    faces += [[i, i + n, (i + 1) % n + n, (i + 1) % n] for i in range(n)]
+    ob = mesh_object(name, verts, faces, mat, sharp=35)
+    if bevel:
+        bevelled(ob, bevel, 35)
+    return ob
+
+
+def plaque(name, centre, normal, up, width, height, thickness, face, edge):
+    """A thin rectangle whose front shows a whole texture."""
+    n, u = Vector(normal).normalized(), Vector(up).normalized()
+    u = (u - n * u.dot(n)).normalized()
+    right = u.cross(n)
+    centre = Vector(centre)
+    front = [centre + right * sx * width / 2 + u * sz * height / 2 for sx, sz in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+    verts = front + [q - n * thickness for q in front]
+    faces = [[0, 1, 2, 3], [7, 6, 5, 4]] + [[i, i + 4, (i + 1) % 4 + 4, (i + 1) % 4] for i in range(4)]
+    uvs = [[(0, 0), (1, 0), (1, 1), (0, 1)]] + [[(0, 0)] * 4] * 5
+    return mesh_object(name, verts, faces, [face, edge], [0, 1, 1, 1, 1, 1], uvs, sharp=30)
+
+
+def grid_surface(name, rows, mat, thick=0.004, mirror=False, bevel=0.0, core=None, sharp=40):
+    """A panel through rows of equally long point lists."""
+    faces = []
+    for a, b in zip(rows, rows[1:]):
+        for i in range(len(a) - 1):
+            faces.append([a[i], a[i + 1], b[i + 1], b[i]])
+    return skin(name, faces, mat, thick, mirror, bevel, core, sharp, fine=1)
+
+
+# -------------------------------------------------------------------- wheels
+
+def tyre(name, hub, size, lip, m):
+    radius, width = size
+    w = width / 2
+    crown = [(lip - 0.004, -w * 0.62), (lip + 0.006, -w * 0.9), (lip + 0.019, -w), (radius - 0.019, -w * 0.97),
+             (radius - 0.010, -w * 0.84), (radius - 0.0042, -w * 0.62), (radius - 0.0011, -w * 0.3), (radius, 0.0)]
+    crown += [(r, -y) for r, y in crown[-2::-1]]
+    profile = []
+    for (r0, y0), (r1, y1) in zip(crown, crown[1:]):
+        profile += [(r0, y0), ((r0 + r1) / 2, (y0 + y1) / 2)]
+    profile.append(crown[-1])
+
+    def tread(i, r, y):
+        across = abs(y) / w
+        if r < radius - 0.016 or not 0.22 < across < 0.9:
+            return 0.0
+        return -0.0024 if (i - across * across * 17 * (1 if y > 0 else -1)) % 21 < 2 else 0.0
+
+    revolve(name + " tyre", profile, hub, m.tyre, seg=252, displace=tread)
+
+
+def blade(name, a, b, wa, wb, ta, tb, mat):
+    """A tapered spoke arm from a to b in the plane of a wheel (widths across, thickness along Y)."""
+    a, b = Vector(a), Vector(b)
+    d = (b - a).normalized()
+    side = d.cross(V(0, 1, 0)).normalized()
+    verts = []
+    for q, w, t in ((a, wa, ta), (b, wb, tb)):
+        for sw, st in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
+            verts.append(q + side * sw * w / 2 + V(0, st * t / 2, 0))
+    faces = [[0, 1, 2, 3], [7, 6, 5, 4]] + [[i, i + 4, (i + 1) % 4 + 4, (i + 1) % 4] for i in range(4)]
+    ob = mesh_object(name, verts, faces, mat, sharp=30)
+    bevelled(ob, 0.0022, 30)
+    return ob
+
+
+def cast_wheel(name, hub, size, rim, phase, hub_radius, hub_half, m):
+    """Polished eight-spoke wheel: tyre, stepped rim, spokes split at the hub and the hub drum."""
+    lip, rim_width = rim
+    h = rim_width / 2
+    tyre(name, hub, size, lip, m)
+    revolve(name + " rim",
+            [(lip - 0.003, -h), (lip + 0.002, -h + 0.003), (lip - 0.002, -h + 0.007), (lip - 0.009, -h + 0.007),
+             (lip - 0.013, -h * 0.66), (lip - 0.022, -h * 0.55), (lip - 0.026, 0), (lip - 0.022, h * 0.55),
+             (lip - 0.013, h * 0.66), (lip - 0.009, h - 0.007), (lip - 0.002, h - 0.007), (lip + 0.002, h - 0.003),
+             (lip - 0.003, h), (lip - 0.012, h * 0.7), (lip - 0.012, -h * 0.7)],
+            hub, m.polished, seg=128, sharp=30)
+    revolve(name + " hub",
+            [(0.0006, -hub_half), (hub_radius - 0.008, -hub_half), (hub_radius, -hub_half + 0.008),
+             (hub_radius * 0.86, -hub_half + 0.018), (hub_radius * 0.86, hub_half - 0.018),
+             (hub_radius, hub_half - 0.008), (hub_radius - 0.008, hub_half), (0.0006, hub_half)],
+            hub, m.polished, seg=56, closed=False)
+    for i in range(8):
+        a = phase + i * math.pi / 4
+
+        def at(radius, angle, y=0.0):
+            return hub + V(radius * math.cos(angle), y, radius * math.sin(angle))
+
+        fork = at(0.103, a)
+        for turn in (-1, 1):
+            blade(name + " spoke root", at(hub_radius * 0.8, a + turn * 0.30), at(0.108, a + turn * 0.018),
+                  0.011, 0.009, 0.020, 0.015, m.polished)
+        blade(name + " spoke", fork, at(lip - 0.020, a), 0.019, 0.013, 0.016, 0.014, m.polished)
+    valve = phase + math.pi / 8
+    cyl(name + " valve", hub + V((lip - 0.022) * math.cos(valve), 0.012, (lip - 0.022) * math.sin(valve)),
+        hub + V((lip - 0.050) * math.cos(valve), 0.020, (lip - 0.050) * math.sin(valve)), 0.0042, m.alu, sides=8)
+
+
+def brake_disc(name, hub, y, outer, inner, m):
+    centre = hub + V(0, y, 0)
+    revolve(name, [(inner, -0.0022), (outer - 0.001, -0.0022), (outer, -0.001), (outer, 0.001),
+                   (outer - 0.001, 0.0022), (inner, 0.0022)], centre, m.alu, seg=96, sharp=30)
+    for i in range(30):
+        a = 2 * math.pi * i / 30
+        for k, share in enumerate((0.34, 0.72)):
+            r = inner + (outer - inner) * share
+            b = a + k * math.pi / 30
+            q = centre + V(r * math.cos(b), 0, r * math.sin(b))
+            cyl(name + " hole", q - V(0, 0.0027, 0), q + V(0, 0.0027, 0), 0.0042, m.dark, sides=8)
+    for i in range(6):
+        a = 2 * math.pi * (i + 0.5) / 6
+        blade(name + " arm", centre + V(0.04 * math.cos(a), 0, 0.04 * math.sin(a)),
+              centre + V((inner + 0.004) * math.cos(a), 0, (inner + 0.004) * math.sin(a)), 0.022, 0.016, 0.004, 0.004,
+              m.alu)
+    revolve(name + " boss", [(0.02, -0.006), (0.047, -0.005), (0.047, 0.005), (0.02, 0.006)], centre, m.alu, seg=48)
+    # ABS tone ring
+    ring = centre + V(0, 0.012 if y < 0 else -0.012, 0)
+    revolve(name + " tone ring", [(0.050, -0.0016), (0.056, -0.0016), (0.056, 0.0016), (0.050, 0.0016)], ring, m.dark,
+            seg=80)
+    for i in range(40):
+        a = 2 * math.pi * i / 40
+        beam(name + " tooth", ring + V(0.056 * math.cos(a), 0, 0.056 * math.sin(a)),
+             ring + V(0.064 * math.cos(a), 0, 0.064 * math.sin(a)), 0.0032, 0.0046, m.dark, 0)
+
+
+# ----------------------------------------------------------------- front end
+
+def fork(d, s=0.0, off=0.0):
+    """A point d up the fork from the front axle, s to the side, off towards the frame."""
+    return FRONT_HUB + AXIS * d + BACK * off + V(0, s, 0)
+
+
+LEG = 0.076  # fork legs either side of the wheel
+
+
+def front_end(m):
+    hub = FRONT_HUB
+    down = V(0, 0, -DROP)
+    slid = DROP / math.cos(RAKE)  # how far the clamps come down the fork
+    bar = V(0, 0, -DROP - BAR_DROP)  # where the handlebar has gone
+    before = set(MODEL.objects)
+    cast_wheel("front", hub, FRONT_TYRE, FRONT_RIM, math.radians(72), 0.052, 0.046, m)
+    brake_disc("front disc", hub, -0.058, 0.118, 0.082, m)
+    WHEELS["front_wheel"] = (hub.copy(), added_since(before))
+
+    cyl("front axle", hub + V(0, -0.104, 0), hub + V(0, 0.094, 0), 0.0085, m.chrome)
+    # the polished cone on the left end of the axle
+    lathe("axle cap", hub + V(0, 0.046, 0), (0, 1, 0),
+          [(0.030, 0.0), (0.028, 0.008), (0.022, 0.012), (0.019, 0.042), (0.016, 0.046), (0.0005, 0.046)], m.polished,
+          seg=40)
+    cyl("axle nut", hub + V(0, 0.088, 0), hub + V(0, 0.106, 0), 0.010, m.frame, sides=8)
+    cyl("axle nut right", hub + V(0, -0.088, 0), hub + V(0, -0.106, 0), 0.012, m.frame, sides=8)
+    for s in (1, -1):
+        cyl("fork slider", fork(-0.022, s * LEG), fork(0.215, s * LEG), 0.0235, m.frame)
+        cyl("fork seal", fork(0.215, s * LEG), fork(0.232, s * LEG), 0.0255, m.rubber)
+        cyl("fork tube", fork(0.232, s * LEG), fork(0.43 - slid, s * LEG), 0.0165, m.chrome)
+        ellipsoid("axle lug", fork(0.0, s * LEG), (0.030, 0.020, 0.030), m.frame)
+        # the black shield with two bolts on each leg
+        y = s * (LEG + 0.022)
+        shield = [fork(0.028, y, -0.012), fork(0.030, y, 0.030), fork(0.150, y, 0.056), fork(0.262, y, 0.052),
+                  fork(0.268, y, -0.024), fork(0.140, y, -0.030)]
+        prism("fork shield", [(q.x, q.z) for q in shield], y, 0.012, m.black, 0.004)
+        for d in (0.150, 0.225):
+            bolt = fork(d, s * (LEG + 0.029), 0.010)
+            cyl("shield bolt", bolt, bolt + V(0, s * 0.006, 0), 0.0095, m.alu, sides=16)
+            cyl("shield bolt head", bolt + V(0, s * 0.006, 0), bolt + V(0, s * 0.009, 0), 0.0055, m.dark, sides=8)
+    cyl("steering stem", fork(0.36 - slid, 0), fork(0.66 - slid - BAR_DROP / math.cos(RAKE), 0), 0.022, m.frame)
+    beam("lower clamp", fork(0.40 - slid, -LEG - 0.01), fork(0.40 - slid, LEG + 0.01), 0.05, 0.035, m.frame)
+    # caliper behind the right leg, on the disc
+    angle = math.radians(152)
+    at = hub + V(0.100 * math.cos(angle), -0.066, 0.100 * math.sin(angle))
+    box("caliper", at, (0.050, 0.040, 0.092), m.engine, (0, math.radians(-62), 0), 0.012)
+    box("caliper face", at + V(0, -0.022, 0), (0.030, 0.006, 0.060), m.alu, (0, math.radians(-62), 0), 0.004)
+    tube("brake hose", [at + V(-0.02, -0.01, 0.035), fork(0.24, -LEG - 0.035, 0.03), fork(0.42 - slid, -0.07, 0.05),
+                        V(1.02, -0.13, 0.82) + bar, V(1.03, -0.20, 0.885) + bar], 0.0055, m.rubber, sides=8, smooth=8)
+
+
+def front_fender(m):
+    top = curve_points(FENDER_TOP, 24)
+    low = curve_points(FENDER_LOW, 24)
+    steps = 9
+    rows = []
+    for k in range(-steps, steps + 1):
+        t = abs(k) / steps
+        s = 1 if k >= 0 else -1
+        g = math.sin(t * math.pi / 2) ** 0.8
+        f = 1 - math.cos(t * math.pi / 2) ** 0.75
+        rows.append([V(a.x + (b.x - a.x) * f, s * b.y * g, a.z + (b.z - a.z) * f) for a, b in zip(top, low)])
+    grid_surface("front fender", rows, m.teal, 0.004, core=(1.36, 0.0, 0.25), sharp=50)
+    for s in (1, -1):
+        beam("fender stay", V(1.305, s * 0.082, 0.437), fork(0.19, s * (LEG + 0.012), 0.0), 0.010, 0.030, m.black)
+
+
+def surface_of(objects):
+    """A search tree over the panels, for laying lamp parts on them."""
+    verts, faces = [], []
+    for ob in objects:
+        base = len(verts)
+        verts += [v.co.copy() for v in ob.data.vertices]
+        faces += [[base + i for i in f.vertices] for f in ob.data.polygons]
+    return BVHTree.FromPolygons(verts, faces)
+
+
+def biled_lamps(under, m):
+    """Double Bi-LED: a projector each side of the nose tip, cupped by a lit U-shaped ring."""
+    tree = surface_of(under)
+    # (outwards, up) from the middle of the lens: both arms run up into the brow above
+    halo = [(-0.042, 0.009), (-0.042, -0.005), (-0.026, -0.030), (0.026, -0.030), (0.042, -0.005), (0.042, 0.058)]
+    for s_ in (1, -1):
+        at, normal, _, _ = tree.ray_cast(V(2.0, s_ * 0.085, 0.575), V(-1.0, 0.0, 0.0))
+        axis = (normal + V(0.8, 0.0, 0.0)).normalized()  # looking more forward than the mask does
+        right = (V(0, 1, 0) - axis * axis.y).normalized()
+        up = axis.cross(right)
+        for part, profile, mat, sharp in (
+                ("biled collar", [(0.0262, -0.014), (0.0262, 0.004), (0.0224, 0.008), (0.0200, 0.003)], m.matte, 30),
+                ("biled ring", [(0.0170, 0.006), (0.0182, 0.0110), (0.0208, 0.0110), (0.0222, 0.006)], m.chrome, 38),
+                ("biled lens", [(0.0174, 0.006), (0.0151, 0.0120), (0.0110, 0.0158), (0.0058, 0.0181),
+                                (0.0005, 0.0188)], m.biled, 38)):
+            lathe(part, at, axis, [(r * 1.27, d * 1.1) for r, d in profile], mat, seg=48, sharp=sharp)
+        points = []
+        for (a, b), (c, d) in zip(halo, halo[1:]):
+            for k in range(5):
+                spot = at + right * s_ * (a + (c - a) * k / 5) + up * (b + (d - b) * k / 5)
+                hit = tree.ray_cast(spot + axis * 0.12, -axis)[0]
+                points.append((hit if hit and (hit - spot).length < 0.045 else spot) + axis * 0.0090)
+        spot = at + right * s_ * halo[-1][0] + up * halo[-1][1]
+        hit = tree.ray_cast(spot + axis * 0.12, -axis)[0]
+        points.append((hit if hit and (hit - spot).length < 0.045 else spot) + axis * 0.0090)
+        tube("biled halo", points, 0.0034, m.guide, sides=10)
+
+
+def light_strip(under, m):
+    """The slit "eyebrow" lamps: thin by the nose tip, broad towards the outer corner, ending in a point."""
+    tree = surface_of(under)
+    edge, _ = spline([p(n) for n in EDGE_DRL], [0] * len(EDGE_DRL), 12)
+    last = len(edge) - 2
+    rows = [[] for _ in range(5)]
+    for i, q in enumerate(edge[:last + 1]):
+        width = float(np.interp(i / last, (0.0, 0.40, 0.72, 0.88, 1.0), (0.011, 0.016, 0.031, 0.022, 0.003)))
+        out = V(1.0, 2.6 * q.y, 0.35).normalized()
+        for k, row in enumerate(rows):
+            spot = q - V(0.0, 0.0, width * k / 4 - 0.001)
+            hit = tree.ray_cast(spot + out * 0.2, -out)[0]
+            row.append((hit if hit and (hit - spot).length < 0.03 else spot) + out * 0.0050)
+    grid_surface("light strip", rows, m.guide, 0.004, mirror=True, core=(1.15, 0.0, 0.55), bevel=0.001)
+
+
+def nose(m):
+    skin("nose insert", [["ins_tip", "ins_side", "ins_c1"], ["ins_side", "ins_top", "ins_c1"],
+                         ["ins_c1", "ins_top", "ins_c2"], ["ins_top", "cowl_ftop", "ins_c3", "ins_c2"]], m.matte,
+         thick=0.006, sharp=75, curves=[EDGE_INSERT])
+    cowl = skin("upper cowl", [["v_tip", "drl_2", "ins_tip"], ["ins_tip", "drl_2", "ins_side"],
+                        ["ins_side", "drl_2", "drl_1", "k1"], ["ins_side", "k1", "k2", "ins_top"],
+                        ["k1", "drl_1", "drl_tip", "k2"], ["ins_top", "k2", "cowl_ftop"],
+                        ["cowl_ftop", "k2", "cowl_rtop"], ["k2", "cowl_rear", "cowl_rtop"],
+                        ["k2", "drl_tip", "cowl_mid", "cowl_rear"], ["drl_tip", "cowl_rlow", "cowl_mid"]], m.teal,
+         thick=0.006, sharp=80, crown=0.006, curves=[EDGE_DRL, EDGE_INSERT, EDGE_RIDGE],
+         creases=[("ins_side", "k1"), ("k1", "k2"), ("k2", "cowl_rtop")])
+    glass = skin("headlight", [["v_tip", "drl_2", "hl_inner"], ["hl_inner", "drl_2", "drl_1", "hl_low"],
+                       ["hl_low", "drl_1", "hl_rlow"], ["drl_1", "drl_tip", "hl_rlow"],
+                       ["v_tip", "hl_inner", "hl_front"], ["hl_front", "hl_inner", "hl_low"]], m.lens, thick=0.006,
+         sharp=75, crown=0.005, curves=[EDGE_DRL, EDGE_LENS])
+    chin_c, chin_m, chin_s = (1.400, 0.0, 0.582), (1.394, 0.060, 0.574), (1.372, 0.098, 0.522)
+    chin = skin("chin", [["v_tip", "hl_front", chin_m, chin_c], ["hl_front", "hl_low", chin_s, chin_m],
+                  ["hl_low", "wing_front", chin_s]], m.matte, thick=0.005, curves=[EDGE_LENS])
+    light_strip((cowl, glass), m)
+    biled_lamps((glass, chin), m)
+    lift = V(0.004, 0.001, 0.0)
+    skin("carbon trim", [[p("hl_front") + lift, p("hl_low") + lift, Vector(chin_s) + lift]], m.carbon,
+         thick=0.002, bevel=0, uv=lambda q: (q.y * 9, q.z * 9))
+    # chrome emblem on the insert and the Yamaha tuning forks above it
+    n = V(0.62, 0.0, 0.785).normalized()
+    centre = V(1.266, 0.0, 0.757) + n * 0.004
+    up = V(-0.785, 0.0, 0.62)
+    for dy, w in ((-0.017, 0.016), (0.017, 0.016), (0.0, 0.020)):
+        plaque("emblem", centre + V(0, dy, 0), n, up, w, 0.016, 0.006, m.chrome, m.chrome)
+        plaque("emblem window", centre + V(0, dy, 0) + n * 0.0012, n, up, w * 0.55, 0.008, 0.001, m.dark, m.dark)
+    logo = V(1.183, 0.0, 0.788)
+    n = V(0.72, 0.0, 0.69).normalized()
+    lathe("logo boss", logo, n, [(0.0005, 0.010), (0.017, 0.010), (0.019, 0.007), (0.019, 0.0)], m.engine, seg=32)
+    lathe("logo ring", logo + n * 0.0105, n, [(0.0125, 0.0), (0.0155, 0.001), (0.0165, 0.0)], m.gold, seg=32)
+    up = V(-n.z, 0.0, n.x)
+    right = V(0, 1, 0)
+    for k in range(3):
+        a = math.pi / 2 + k * 2 * math.pi / 3
+        d = right * math.cos(a) + up * math.sin(a)
+        cyl("tuning fork", logo + n * 0.0112, logo + n * 0.0112 + d * 0.0125, 0.0016, m.gold, sides=6)
+
+
+def inner_cowl(m):
+    """The black bodywork behind the nose: the rider's side of the front and under the upper cowl."""
+    under = [(1.270, 0.188, 0.600), (1.110, 0.188, 0.570)]
+    skin("cowl shadow", [["drl_tip", "hl_rlow", "cowl_rlow"], ["cowl_rlow", "hl_rlow", under[0]],
+                         ["cowl_rlow", under[0], "cowl_mid"], ["cowl_mid", under[0], under[1]],
+                         ["cowl_mid", under[1], "cowl_rear"], ["hl_rlow", "hl_low", under[0]],
+                         ["hl_low", "wing_front", under[0]]], m.matte, curves=[EDGE_LENS])
+    skin("cowl top", [["ins_c3", "cowl_ftop", "cowl_rtop", "cowl_rear", (1.010, 0.0, 0.785)]], m.black)
+    back = [[(1.010, 0.0, 0.785), (0.990, 0.0, 0.610), (1.022, 0.0, 0.420), (1.060, 0.0, 0.215)],
+            ["cowl_rear", (1.035, 0.185, 0.585), (1.040, 0.196, 0.405), (1.060, 0.198, 0.195)]]
+    faces = [[back[0][i], back[1][i], back[1][i + 1], back[0][i + 1]] for i in range(3)]
+    faces.append(["cowl_rear", (1.110, 0.188, 0.570), (1.035, 0.185, 0.585)])
+    faces.append([(1.035, 0.185, 0.585), (1.110, 0.188, 0.570), "wing_peak", (1.040, 0.196, 0.405)])
+    skin("leg shield", faces, m.matte, core=(1.3, 0.0, 0.5), sharp=60, crown=0.006)
+    # glove box lid, key slot and the little blue badge
+    skin("glove lid", [[(0.999, 0.050, 0.690), (1.021, 0.145, 0.690), (1.029, 0.140, 0.600), (0.999, 0.055, 0.592)]],
+         m.black, thick=0.006, core=(1.3, 0, 0.6))
+    lathe("key barrel", V(0.999, -0.085, 0.748), (-1, 0, 0.3),
+          [(0.0005, 0.016), (0.014, 0.016), (0.018, 0.010), (0.018, 0.0)], m.chrome, seg=28)
+    box("key slot", V(0.9825, -0.085, 0.753), (0.002, 0.004, 0.016), m.dark, bevel=0)
+    box("connect badge", V(0.997, 0.112, 0.742), (0.004, 0.048, 0.014), m.blue, (0, math.radians(-12), 0), 0.0015)
+
+
+def side_wings(m):
+    skin("wing", [["wing_front", "wing_ftop", "crease_a"], ["wing_ftop", "wing_peak", "vent_top", "crease_b", "crease_a"],
+                  ["wing_front", "crease_a", "lamp_front", "well_a"], ["crease_a", "crease_b", "lamp_rear", "lamp_front"],
+                  ["crease_b", "vent_top", "vent_mid", "crease_c"], ["crease_b", "crease_c", "well_b", "lamp_rear"],
+                  ["crease_c", "vent_mid", "wing_rear", "wing_heel"], ["crease_c", "wing_heel", "well_c", "well_b"],
+                  ["well_c", "wing_heel", "wing_toe"]], m.teal, thick=0.007, core=(1.1, 0.0, 0.42), sharp=80,
+         curves=[EDGE_WING_TOP, EDGE_WING_RIDGE], crown=0.006,
+         creases=[("wing_front", "crease_a"), ("crease_a", "crease_b"), ("crease_b", "vent_top"),
+                  ("crease_b", "crease_c"), ("crease_c", "wing_heel")])
+    slot_top, slot_mid = (1.132, 0.238, 0.548), (1.030, 0.240, 0.412)
+    skin("wing blade", [[slot_top, "blade_top", "blade_rear", slot_mid],
+                        [slot_mid, "blade_rear", "blade_low", "wing_rear"]], m.teal, thick=0.007, core=(1.1, 0.0, 0.42),
+         sharp=50, crown=0.003)
+    skin("wing vent", [["vent_top", slot_top, slot_mid, "vent_mid"], ["vent_mid", slot_mid, "wing_rear"],
+                       ["vent_top", "wing_peak", "blade_top", slot_top]], m.lining, core=(1.1, 0.0, 0.42), bevel=0)
+    # the front indicator lens in the wheel well
+    lamp_low = [(1.192, 0.212, 0.398), (1.250, 0.196, 0.403)]
+    skin("indicator", [["lamp_front", "lamp_rear", lamp_low[0], lamp_low[1]], ["well_a", "lamp_front", lamp_low[1]]],
+         m.smoke, thick=0.008, core=(1.1, 0.0, 0.5))
+    # wheel well lining and the radiator grille behind the wheel
+    edge = ["well_a", lamp_low[1], lamp_low[0], "well_b", "well_c", "wing_toe"]
+    inner = [(1.285, 0.085, 0.500), (1.200, 0.092, 0.455), (1.120, 0.095, 0.395), (1.070, 0.095, 0.325),
+             (1.055, 0.100, 0.220), (1.078, 0.110, 0.095)]
+    faces = [[edge[i], inner[i], inner[i + 1], edge[i + 1]] for i in range(5)]
+    skin("well lining", faces, m.lining, core=(1.6, 0.4, 0.3), bevel=0, fine=1)
+    def behind_tyre(x, z):
+        """As far forward as the middle of the panel may come at this height (z before the drop)."""
+        room, height = FRONT_TYRE[0] + 0.022, z - DROP - FRONT_HUB.z
+        return min(x, FRONT_HUB.x - math.sqrt(max(0.0, room ** 2 - height ** 2)))
+
+    rows = [[q, (behind_tyre(q[0], q[2]), 0.055, q[2]), (behind_tyre(q[0], q[2]), 0.0, q[2])] for q in inner]
+    faces = [[a[k], a[k + 1], b[k + 1], b[k]] for a, b in zip(rows, rows[1:]) for k in range(2)]
+    skin("grille panel", faces, m.lining, core=(0.5, 0.0, 0.3), bevel=0, fine=1)
+    for i in range(9):
+        z = 0.135 + i * 0.022
+        x = 1.078 - 0.02 * math.sin(math.pi * min(1.0, (z - 0.095) / 0.23))
+        beam("grille slat", V(x + 0.004, -0.085, z), V(x + 0.004, 0.085, z), 0.004, 0.006, m.matte, 0.001)
+
+
+def floor_and_belly(m):
+    skin("floor mat", [["mat_front", "mat_rear", (0.560, 0.125, 0.300), (0.995, 0.122, 0.162)]], m.rubber,
+         core=(0.8, 0.0, -0.5), thick=0.008)
+    for i in range(9):
+        t = 0.08 + i * 0.1
+        a = p("mat_front").lerp(p("mat_rear"), t)
+        b = V(0.995, 0.122, 0.162).lerp(V(0.560, 0.125, 0.300), t)
+        for s in (1, -1):
+            beam("mat rib", V(a.x, s * (a.y - 0.012), a.z + 0.003), V(b.x, s * (b.y + 0.012), b.z + 0.003), 0.010, 0.004,
+                 m.matte, 0.0015)
+    skin("floor side", [["wing_toe", "wing_heel", "mat_front", "belly_front"],
+                        ["belly_front", "mat_front", "mat_rear", (0.600, 0.175, 0.200), "belly_rear"]], m.matte,
+         core=(0.8, 0.0, 0.25))
+    # closes the slot between the wing's rear edge and the side cover
+    skin("wing filler", [[(1.012, 0.206, 0.425), (0.958, 0.192, 0.215), (0.980, 0.184, 0.135), (1.050, 0.204, 0.142),
+                          (1.012, 0.232, 0.390)]], m.matte, core=(0.8, 0.0, 0.25))
+    skin("belly", [["wing_toe", "belly_front", (1.045, 0.0, 0.092), (1.110, 0.0, 0.084)],
+                   ["belly_front", "belly_rear", (0.656, 0.0, 0.092), (1.045, 0.0, 0.092)],
+                   ["belly_rear", (0.600, 0.175, 0.200), (0.580, 0.0, 0.170), (0.656, 0.0, 0.092)],
+                   [(0.600, 0.175, 0.200), "mat_rear", (0.530, 0.0, 0.285), (0.580, 0.0, 0.170)]], m.matte,
+         core=(0.8, 0.0, 0.3))
+    # the centre tunnel between the floor boards, with the fuel lid on top
+    top = [(1.020, 0.0, 0.560), (0.920, 0.0, 0.562), (0.830, 0.0, 0.540), (0.740, 0.0, 0.505)]
+    edge = [(1.030, 0.135, 0.525), (0.910, 0.128, 0.530), (0.830, 0.110, 0.515), (0.720, 0.130, 0.475)]
+    foot = [(1.000, 0.135, 0.170), (0.860, 0.135, 0.205), (0.720, 0.140, 0.245), (0.560, 0.130, 0.300)]
+    faces = []
+    for i in range(3):
+        faces += [[top[i], edge[i], edge[i + 1], top[i + 1]], [edge[i], foot[i], foot[i + 1], edge[i + 1]]]
+    skin("tunnel", faces, m.matte, core=(0.85, 0.0, 0.3))
+    skin("fuel lid", [[(0.995, 0.0, 0.566), (0.990, 0.078, 0.556), (0.870, 0.075, 0.557), (0.850, 0.0, 0.552)]], m.black,
+         thick=0.008, core=(0.9, 0.0, 0.2))
+
+
+def side_body(m):
+    """The black side covers under the seat and the tail."""
+    a1, a2, mid = (1.012, 0.222, 0.418), "wing_peak", (0.745, 0.190, 0.418)
+    s1, s2 = (0.832, 0.100, 0.528), (0.605, 0.160, 0.522)
+    skin("side cover", [[a2, s1, mid, a1], ["wing_peak", "vent_top", s1], [s1, s2, "peg_top", mid],
+                        [s2, "teal_front", "peg_top"], [a1, mid, "peg_low", "mat_rear", (0.970, 0.205, 0.215)],
+                        [mid, "peg_top", "peg_low"]], m.black, core=(0.7, 0.0, 0.35), sharp=75, crown=0.006)
+    u1, u2, u3 = (0.255, 0.158, 0.512), (0.030, 0.108, 0.640), (-0.072, 0.062, 0.726)
+    skin("tail cover", [["teal_front", "teal_low", u1, "peg_top"], ["teal_low", (0.070, 0.122, 0.708), u2, u1],
+                        [(0.070, 0.122, 0.708), (-0.084, 0.070, 0.778), u3, u2]], m.black, core=(0.2, 0.0, 0.4),
+         sharp=75, crown=0.004, curves=[EDGE_TAIL_LOW])
+    # the glossy spear and the raised diagonal cover
+    skin("side spear", [[(0.905, 0.228, 0.437), (0.620, 0.214, 0.478), (0.500, 0.200, 0.520), (0.700, 0.215, 0.430)]],
+         m.black, thick=0.008, core=(0.7, 0.0, 0.4))
+    skin("frame cover", [[(0.700, 0.228, 0.318), (0.460, 0.233, 0.452), (0.205, 0.180, 0.585), (0.270, 0.170, 0.520),
+                          (0.520, 0.210, 0.375)]], m.matte, thick=0.014, core=(0.5, 0.0, 0.3))
+    for s in (1, -1):
+        cyl("cover screw", V(0.285, s * 0.160, 0.590), V(0.285, s * 0.168, 0.590), 0.008, m.alu, sides=10)
+        # passenger foot peg, folded
+        top, low = p("peg_top"), p("peg_low")
+        top.y, low.y = s * top.y, s * low.y
+        beam("pillion peg", top, low, 0.016, 0.026, m.alu, 0.006)
+        cyl("peg pivot", V(0.545, s * 0.190, 0.358), V(0.545, s * 0.236, 0.358), 0.015, m.frame)
+    skin("under seat", [[(0.830, 0.0, 0.520), (0.832, 0.100, 0.528), (0.605, 0.160, 0.522), (0.600, 0.0, 0.505)],
+                        [(0.600, 0.0, 0.505), (0.605, 0.160, 0.522), (0.476, 0.180, 0.559), (0.460, 0.0, 0.540)],
+                        [(0.460, 0.0, 0.540), (0.476, 0.180, 0.559), (0.231, 0.142, 0.633), (0.230, 0.0, 0.625)],
+                        [(0.230, 0.0, 0.625), (0.231, 0.142, 0.633), (0.070, 0.122, 0.708), (0.060, 0.0, 0.700)],
+                        [(0.060, 0.0, 0.700), (0.070, 0.122, 0.708), (-0.084, 0.070, 0.778), (-0.094, 0.0, 0.752)]],
+         m.lining, core=(0.3, 0.0, 1.2), bevel=0)
+
+
+def seat(m):
+    def lerp_station(x):
+        for a, b in zip(SEAT, SEAT[1:]):
+            if b[0] <= x <= a[0]:
+                t = (a[0] - x) / (a[0] - b[0])
+                return [a[i] + (b[i] - a[i]) * t for i in range(6)]
+        return list(SEAT[-1])
+
+    xs = sorted({s[0] for s in SEAT} | {SEAT[-1][0] + (SEAT[0][0] - SEAT[-1][0]) * i / 36 for i in range(37)},
+                reverse=True)
+    rows = [[] for _ in range(11)]
+    for x in xs:
+        _, zc, w, zs, wb, zb = lerp_station(x)
+        half = [(0.0, zc), (w * 0.45, zc - (zc - zs) * 0.12), (w * 0.82, zc - (zc - zs) * 0.45), (w, zs),
+                ((w + wb) * 0.5 + 0.006, (zs + zb) * 0.5), (wb, zb)]
+        ring = [V(x, -y, z) for y, z in half[::-1]] + [V(x, y, z) for y, z in half[1:]]
+        for i, q in enumerate(ring):
+            rows[i].append(q)
+    faces = []
+    for a, b in zip(rows, rows[1:]):
+        for i in range(len(a) - 1):
+            faces.append([a[i], b[i], b[i + 1], a[i + 1]])
+    faces.append([r[0] for r in rows])  # front
+    faces.append([r[-1] for r in rows][::-1])  # back
+    faces.append(rows[-1] + rows[0][::-1])  # underside
+    verts, index = [], {}
+
+    def vid(q):
+        key = (round(q.x, 5), round(q.y, 5), round(q.z, 5))
+        if key not in index:
+            index[key] = len(verts)
+            verts.append(q)
+        return index[key]
+
+    ob = mesh_object("seat", verts, [[vid(q) for q in f] for f in faces], m.seat, sharp=36)
+    bevelled(ob, 0.006, 40, 3)
+    for row, s in ((2, -1), (8, 1)):  # stitching along both creases
+        tube("seat stitch", [q + V(0, s * 0.001, 0.0012) for q in rows[row]], 0.0014, m.stitch, sides=6)
+    # the seam across the front of the saddle
+    _, zc, w, zs, wb, zb = lerp_station(0.765)
+    tube("seat seam", [V(0.765, -wb - 0.006, (zs + zb) / 2), V(0.765, -w, zs + 0.0015), V(0.765, -w * 0.45, zc + 0.0005),
+                       V(0.765, 0, zc + 0.0015), V(0.765, w * 0.45, zc + 0.0005), V(0.765, w, zs + 0.0015),
+                       V(0.765, wb + 0.006, (zs + zb) / 2)], 0.0016, m.stitch, sides=6)
+
+
+def tail(m):
+    upper, lower = (0.085, 0.112, 0.778), (0.062, 0.122, 0.712)
+    skin("tail side", [["teal_front", "teal_kink", "teal_low"], ["teal_low", "teal_kink", upper, lower],
+                       [lower, upper, "teal_tip", (-0.090, 0.072, 0.784)]], m.teal, thick=0.008, core=(0.2, 0.0, 0.55),
+         sharp=75, crown=0.006, curves=[EDGE_TAIL_TOP, EDGE_TAIL_LOW])
+    tip_c, low_c = (-0.102, 0.0, 0.806), (-0.096, 0.0, 0.750)
+    skin("tail light", [[tip_c, (-0.084, 0.044, 0.808), (-0.094, 0.066, 0.782), (-0.106, 0.0, 0.780)],
+                        [(-0.106, 0.0, 0.780), (-0.094, 0.066, 0.782), (-0.072, 0.052, 0.752), low_c]], m.red,
+         thick=0.008, core=(0.1, 0.0, 0.77))
+    skin("tail top", [["teal_tip", tip_c, (-0.084, 0.044, 0.808)], [(0.050, 0.0, 0.822), (0.085, 0.052, 0.806),
+                                                                   "teal_tip", tip_c]], m.black, core=(0.0, 0.0, 0.6))
+    skin("tail closing", [["teal_tip", (-0.090, 0.072, 0.784), (-0.094, 0.066, 0.782), (-0.084, 0.044, 0.808)],
+                          [(-0.090, 0.072, 0.784), (-0.072, 0.062, 0.728), (-0.072, 0.052, 0.752),
+                           (-0.094, 0.066, 0.782)],
+                          [(-0.072, 0.052, 0.752), (-0.072, 0.062, 0.728), (-0.084, 0.0, 0.720), low_c]], m.black,
+         core=(0.1, 0.0, 0.75))
+
+
+def handlebar(m):
+    down = V(0, 0, -DROP - BAR_DROP)  # the caller lowers these parts, so points on the fork are given unlowered
+    rear_low, rim_top, scr_top = "rim_low", "rim_top", "scr_top"
+    top_c, scr_c = (1.022, 0.0, 0.958), (1.000, 0.0, 0.950)
+    sc_low, sc_side = (0.944, 0.0, 0.860), (0.982, 0.088, 0.920)
+    bezel_side, glass_low, glass_top = (0.958, 0.098, 0.868), (0.951, 0.048, 0.872), (0.998, 0.066, 0.944)
+    frame = [["rim_low", bezel_side, sc_side, glass_low, sc_low], [bezel_side, "rim_top", sc_side],
+             ["rim_top", "scr_top", glass_top, sc_side], ["scr_top", top_c, scr_c, glass_top]]
+    skin("screen frame", frame, m.teal, thick=0.006, core=(1.1, 0.0, 0.84), sharp=75, crown=0.003,
+         curves=[("rim_low", bezel_side, "rim_top"), (sc_low, glass_low, sc_side, glass_top, scr_c)])
+    skin("instrument", [[sc_low, glass_low, sc_side, glass_top, scr_c]], m.gauge, thick=0.004,
+         core=(1.1, 0.0, 0.84), sharp=75, curves=[(sc_low, glass_low, sc_side, glass_top, scr_c)])
+    front_side, front_top = (1.082, 0.140, 0.928), (1.100, 0.0, 0.948)
+    side_low, front_mid = (1.000, 0.140, 0.862), (1.132, 0.110, 0.876)
+    under = (1.020, 0.0, 0.822)
+    skin("bar cover", [[rear_low, rim_top, side_low], [side_low, rim_top, front_side, front_mid],
+                       [rim_top, scr_top, top_c, front_top, front_side], [front_mid, front_side, front_top,
+                                                                          "visor_low"],
+                       [rear_low, side_low, under], [side_low, front_mid, "visor_low", under]], m.black,
+         core=(1.04, 0.0, 0.88), sharp=60, crown=0.002)
+    v_top_c, v_mid, v_mid_c = (1.022, 0.0, 0.996), (1.108, 0.074, 0.940), (1.136, 0.0, 0.950)
+    skin("visor", [[v_top_c, "visor_top", v_mid, v_mid_c], [v_mid_c, v_mid, (1.204, 0.0, 0.852)],
+                   ["visor_top", (1.040, 0.104, 0.945), v_mid]], m.visor, thick=0.004, core=(1.0, 0.0, 0.86),
+         sharp=50, fine=8, crown=0.0015)
+    for s in (1, -1):
+        skin("winglet", [[(1.104, s * 0.085, 0.931), (1.098, s * 0.108, 0.924), (1.190, s * 0.026, 0.852),
+                          (1.186, s * 0.015, 0.862)]], m.alu, thick=0.004, mirror=False, core=(1.0, 0.0, 0.84))
+        for t in (0.3, 0.62):
+            q = V(1.102, s * 0.097, 0.929).lerp(V(1.188, s * 0.021, 0.857), t)
+            cyl("visor screw", q, q + V(0.005, s * 0.001, 0.004), 0.0055, m.frame, sides=10)
+        stem, clamp = V(1.035, s * 0.040, 0.868), V(0.988, s * 0.232, 0.876)
+        tube("handlebar", [V(1.035, 0, 0.862), stem, clamp], 0.0135, m.frame)
+        end = V(0.968, s * 0.355, 0.873)
+        start = V(0.982, s * 0.252, 0.875)
+        cyl("grip", start, end, 0.019, m.rubber)
+        for k in range(1, 9):
+            q = start.lerp(end, k / 9)
+            d = (end - start).normalized()
+            cyl("grip rib", q - d * 0.003, q + d * 0.003, 0.0204, m.rubber)
+        cyl("grip flange", start - (end - start).normalized() * 0.006, start, 0.023, m.frame)
+        cyl("bar end", end, end + (end - start).normalized() * 0.014, 0.016, m.frame)
+        box("switchgear", V(0.990, s * 0.224, 0.878), (0.052, 0.048, 0.050), m.matte, (0, 0, s * math.radians(8)), 0.012)
+        box("switch", V(0.962, s * 0.226, 0.890), (0.008, 0.020, 0.010), m.frame, bevel=0.002)
+        box("master cylinder", V(1.022, s * 0.200, 0.890), (0.034, 0.060, 0.030), m.engine, bevel=0.009)
+        cyl("reservoir cap", V(1.022, s * 0.196, 0.905), V(1.022, s * 0.196, 0.913), 0.017, m.frame)
+        pivot = V(1.026, s * 0.224, 0.872)
+        box("lever clamp", pivot, (0.026, 0.026, 0.022), m.alu, bevel=0.005)
+        tube("lever", [pivot, V(1.052, s * 0.258, 0.866), V(1.048, s * 0.310, 0.856), V(1.036, s * 0.356, 0.848)],
+             [0.0085, 0.0070, 0.0058, 0.0055], m.chrome, sides=10, smooth=8)
+        ellipsoid("lever ball", V(1.035, s * 0.361, 0.847), (0.0085, 0.0085, 0.0085), m.chrome)
+    # the column meets the fork axis where it now is, after the drop
+    low = fork(0.50 + down.z / math.cos(RAKE), 0) - down
+    cyl("steering column", low, V(1.040, 0, 0.855), 0.024, m.matte)
+
+
+def frame_rails(m):
+    for s in (1, -1):  # the front half is hidden inside the bodywork
+        tube("frame rail", [V(0.540, s * 0.120, 0.300), V(0.420, s * 0.130, 0.470), V(0.160, s * 0.105, 0.600),
+                            V(-0.050, s * 0.070, 0.720)], 0.018, m.frame, sides=10)
+
+
+def engine(m):
+    # continuously variable transmission case along the left side
+    front, rear = (0.415, 0.262, 0.092), (0.072, 0.220, 0.078)
+
+    def outline(grow=0.0):
+        pts = []
+        for i in range(13):
+            a = -math.pi / 2 + math.pi * i / 12
+            pts.append((front[0] + (front[2] + grow) * math.cos(a), front[1] + (front[2] + grow) * math.sin(a)))
+        for i in range(13):
+            a = math.pi / 2 + math.pi * i / 12
+            pts.append((rear[0] + (rear[2] + grow) * math.cos(a), rear[1] + (rear[2] + grow) * math.sin(a)))
+        return pts
+
+    prism("cvt case", outline(), 0.128, 0.070, m.engine, 0.012)
+    prism("cvt cover", outline(-0.014), 0.170, 0.022, m.engine, 0.008)
+    for x, z, r in ((rear[0], rear[1], 0.064), (front[0], front[1], 0.052)):
+        lathe("pulley cap", V(x, 0.178, z), (0, 1, 0),
+              [(r, 0.0), (r, 0.010), (r - 0.010, 0.020), (0.020, 0.022), (0.0005, 0.022)], m.engine, seg=48)
+    for x, z in ((0.140, 0.285), (0.300, 0.318), (0.470, 0.175), (0.200, 0.160), (-0.004, 0.250)):
+        cyl("case bolt", V(x, 0.180, z), V(x, 0.190, z), 0.008, m.alu, sides=8)
+    for i in range(4):
+        z = 0.316 + i * 0.009
+        beam("case fin", V(0.190, 0.160 - i * 0.004, z), V(0.350, 0.160 - i * 0.004, z + 0.010), 0.024, 0.004, m.engine,
+             0.001)
+    # final drive beside the rear wheel
+    lathe("gear case", V(-0.004, 0.050, 0.262), (0, 1, 0),
+          [(0.0005, 0.0), (0.078, 0.0), (0.084, 0.010), (0.080, 0.050), (0.062, 0.062), (0.030, 0.066),
+           (0.024, 0.078), (0.0005, 0.078)], m.alu, seg=48)
+    prism("gear arm", [(-0.030, 0.320), (0.070, 0.300), (0.100, 0.235), (0.050, 0.200), (-0.040, 0.215)], 0.100, 0.036,
+          m.alu, 0.010)
+    for x, z in ((-0.045, 0.300), (0.030, 0.335), (-0.060, 0.240), (0.030, 0.195)):
+        cyl("gear bolt", V(x, 0.098, z), V(x, 0.132, z), 0.008, m.frame, sides=8)
+    cyl("brake camshaft", V(-0.062, 0.070, 0.290), V(-0.062, 0.142, 0.290), 0.010, m.alu, sides=10)
+    beam("brake arm", V(-0.062, 0.142, 0.292), V(-0.078, 0.142, 0.170), 0.012, 0.022, m.alu, 0.004)
+    cyl("brake rod", V(-0.074, 0.145, 0.182), V(0.200, 0.150, 0.158), 0.0042, m.chrome, sides=8)
+    spring("brake spring", V(-0.046, 0.146, 0.180), V(0.040, 0.148, 0.172), 0.009, 0.0016, 12, m.spring)
+    # crankcase, cylinder and fan cover
+    box("crankcase", V(0.420, 0.010, 0.250), (0.220, 0.170, 0.170), m.alu, (0, math.radians(-8), 0), 0.045)
+    box("cylinder", V(0.585, -0.005, 0.262), (0.150, 0.130, 0.128), m.alu, (0, math.radians(-10), 0), 0.026)
+    for i in range(6):
+        box("cooling fin", V(0.545 + i * 0.019, -0.005, 0.255 + i * 0.0034), (0.006, 0.146, 0.142), m.alu,
+            (0, math.radians(-10), 0), 0.002)
+    lathe("clutch housing", V(0.425, 0.086, 0.232), (0, 1, 0),
+          [(0.058, 0.0), (0.058, 0.014), (0.046, 0.024), (0.016, 0.026), (0.0005, 0.026)], m.alu, seg=40)
+    tube("intake manifold", [V(0.600, 0.020, 0.330), V(0.545, 0.050, 0.385), V(0.450, 0.070, 0.380)], 0.022,
+         m.engine, sides=12, smooth=8)
+    cyl("throttle body", V(0.450, 0.070, 0.380), V(0.385, 0.080, 0.368), 0.030, m.alu)
+    tube("breather hose", [V(0.500, 0.100, 0.300), V(0.470, 0.120, 0.345), V(0.380, 0.105, 0.362)], 0.009, m.rubber,
+         sides=8, smooth=8)
+    box("cylinder head", V(0.678, -0.005, 0.278), (0.062, 0.142, 0.138), m.alu, (0, math.radians(-10), 0), 0.022)
+    box("head cover", V(0.718, -0.005, 0.284), (0.024, 0.104, 0.096), m.engine, (0, math.radians(-10), 0), 0.012)
+    lathe("radiator", V(0.425, -0.072, 0.262), (0, -1, 0),
+          [(0.108, 0.0), (0.108, 0.050), (0.096, 0.064), (0.044, 0.068), (0.0005, 0.068)], m.matte, seg=40, sharp=30)
+    for i in range(7):
+        z = 0.202 + i * 0.020
+        half = math.sqrt(max(0.0, 0.090 ** 2 - (z - 0.262) ** 2))
+        beam("radiator slat", V(0.425 - half, -0.141, z), V(0.425 + half, -0.141, z), 0.007, 0.007, m.lining, 0.002)
+    tube("coolant hose", [V(0.680, -0.075, 0.300), V(0.600, -0.110, 0.345), V(0.480, -0.100, 0.370)], 0.014, m.rubber,
+         smooth=8)
+    cyl("engine pivot", V(0.515, -0.150, 0.285), V(0.515, 0.150, 0.285), 0.016, m.alu, sides=10)
+    # centre stand, folded up
+    for s in (1, -1):
+        tube("centre stand", [V(0.400, s * 0.070, 0.190), V(0.270, s * 0.105, 0.120), V(0.140, s * 0.140, 0.118),
+                              V(0.100, s * 0.155, 0.122)], 0.012, m.frame, sides=8)
+        box("stand pad", V(0.095, s * 0.158, 0.122), (0.050, 0.030, 0.010), m.alu, (0, math.radians(24), 0), 0.003)
+    cyl("stand bar", V(0.270, -0.105, 0.120), V(0.270, 0.105, 0.120), 0.010, m.frame, sides=8)
+    spring("stand spring", V(0.245, 0.095, 0.130), V(0.360, 0.110, 0.165), 0.009, 0.0016, 12, m.spring)
+
+
+def exhaust(m):
+    tube("header", [V(0.660, -0.040, 0.215), V(0.610, -0.085, 0.140), V(0.440, -0.125, 0.130), V(0.290, -0.140, 0.215),
+                    V(0.170, -0.168, 0.300)], 0.020, m.frame, sides=14, smooth=10)
+    end = V(-0.200, -0.212, 0.492)
+    start = V(0.185, -0.172, 0.305)
+    axis = (end - start).normalized()
+    length = (end - start).length
+    lathe("muffler", start, axis,
+          [(0.022, 0.0), (0.050, 0.050), (0.058, 0.090), (0.060, length - 0.050), (0.055, length - 0.012),
+           (0.044, length), (0.022, length - 0.010), (0.0005, length - 0.010)], m.engine, seg=48)
+    lathe("muffler cap", start + axis * (length - 0.062), axis, [(0.0605, 0.0), (0.0625, 0.004), (0.0605, 0.010)],
+          m.frame, seg=48)
+    cyl("muffler outlet", end - axis * 0.012, end + axis * 0.012, 0.016, m.frame)
+    cyl("outlet hole", end + axis * 0.0122, end + axis * 0.0128, 0.012, m.dark)
+    tube("muffler hanger", [V(0.050, -0.188, 0.420), V(0.080, -0.110, 0.460)], 0.011, m.frame, sides=8)
+
+
+def rear_end(m):
+    hub = REAR_HUB
+    down = V(0, 0, -DROP)
+    before = set(MODEL.objects)
+    cast_wheel("rear", hub, REAR_TYRE, REAR_RIM, math.radians(95), 0.066, 0.040, m)
+    revolve("rear brake drum", [(0.030, -0.034), (0.092, -0.032), (0.100, -0.022), (0.100, 0.022), (0.092, 0.032),
+                                (0.030, 0.034)], hub, m.polished, seg=64, closed=False)
+    WHEELS["rear_wheel"] = (hub.copy(), added_since(before))
+    cyl("rear axle", hub + V(0, -0.120, 0), hub + V(0, 0.070, 0), 0.011, m.chrome)
+    cyl("rear axle nut", hub + V(0, -0.120, 0), hub + V(0, -0.104, 0), 0.020, m.frame, sides=6)
+    before = set(MODEL.objects)
+    beam("right swing arm", V(0.000, -0.112, 0.258), V(0.330, -0.105, 0.232), 0.022, 0.055, m.engine, 0.008)
+    swung(before)
+    for s in (1, -1):
+        top, low = V(0.082, s * 0.124, 0.558) + down, swing() @ V(-0.016, s * 0.122, 0.312)
+        d = (low - top).normalized()
+        cyl("shock eye", top + V(0, -0.02, 0), top + V(0, 0.02, 0), 0.018, m.frame)
+        cyl("shock collar", top, top + d * 0.050, 0.026, m.alu)
+        cyl("shock body", top + d * 0.050, top + d * 0.150, 0.019, m.frame)
+        cyl("shock rod", top + d * 0.150, low, 0.009, m.chrome)
+        cyl("shock foot", low - d * 0.045, low, 0.019, m.frame)
+        cyl("shock lower eye", low + V(0, -0.022, 0), low + V(0, 0.022, 0), 0.016, m.alu)
+        spring("shock spring", top + d * 0.045, low - d * 0.040, 0.027, 0.0055, 10, m.spring)
+
+    # the long guard that carries the plate, following the wheel
+    edge = curve_points(HUGGER, 16)
+    rows = []
+    for k in range(-5, 6):
+        t = abs(k) / 5
+        s = 1 if k >= 0 else -1
+        rows.append([clear_of_tyre(V(q.x + 0.006 * (1 - t * t), s * q.y * math.sin(t * math.pi / 2),
+                                     q.z + 0.030 * (1 - t * t)) + down, REAR_HUB, REAR_TYRE, 0.020) for q in edge])
+    grid_surface("mud guard", rows, m.matte, 0.006, core=(0.0, 0.0, 0.26), sharp=50)
+    before = set(MODEL.objects)
+    for s in (1, -1):
+        beam("guard stay", V(0.000, s * 0.080, 0.680), V(-0.075, s * 0.070, 0.560), 0.022, 0.014, m.matte)
+    skin("tail underside", [[(-0.072, 0.062, 0.728), (-0.070, 0.085, 0.640), (0.020, 0.092, 0.600),
+                             (0.030, 0.108, 0.640)], [(-0.072, 0.062, 0.728), (-0.084, 0.0, 0.720),
+                                                     (-0.082, 0.0, 0.640), (-0.070, 0.085, 0.640)]], m.matte,
+         core=(0.1, 0.0, 0.65))
+    sprung(before)
+    top_edge, bottom_edge = (clear_of_tyre(q + down, REAR_HUB, REAR_TYRE, 0.040)
+                             for q in (V(-0.073, 0, 0.631), V(-0.125, 0, 0.545)))
+    up = (top_edge - bottom_edge).normalized()
+    normal = V(-up.z, 0.0, up.x)
+    centre = (top_edge + bottom_edge) / 2
+    box("plate bracket", centre - normal * 0.012, (0.010, 0.190, 0.104), m.matte,
+        (0, math.atan2(up.x, up.z), 0), 0.003)
+    plaque("number plate", centre, normal, up, 0.200, 0.100, 0.004, m.plate, m.frame)
+    for dy in (-0.082, 0.082):
+        cyl("plate screw", centre + V(0, dy, 0) + up * 0.038, centre + V(0, dy, 0) + up * 0.038 + normal * 0.005, 0.006,
+            m.alu, sides=8)
+    tip = clear_of_tyre(V(-0.262, 0.0, 0.396) + down, REAR_HUB, REAR_TYRE, 0.038)
+    box("reflector", tip, (0.014, 0.050, 0.022), m.reflector, (0, math.radians(38), 0), 0.004)
+    box("guard block", tip + V(0.012, 0.0, 0.006), (0.022, 0.066, 0.034), m.matte, (0, math.radians(38), 0), 0.006)
+    # rear indicators on their stalks
+    before = set(MODEL.objects)
+    for s in (1, -1):
+        root, tip = V(-0.078, s * 0.048, 0.678), V(-0.132, s * 0.120, 0.674)
+        tube("indicator stalk", [root, tip], 0.011, m.rubber, sides=10)
+        ellipsoid("rear indicator", V(-0.142, s * 0.142, 0.674), (0.022, 0.038, 0.018), m.smoke,
+                  (0, 0, s * math.radians(24)))
+        ellipsoid("indicator back", V(-0.130, s * 0.138, 0.674), (0.022, 0.030, 0.020), m.matte,
+                  (0, 0, s * math.radians(24)))
+    sprung(before)
+
+
+def stand_points():
+    """Pivot and foot of the lowered side stand; the leg keeps its length, so it leans out further."""
+    pivot = STAND_PIVOT - V(0, 0, DROP)
+    length = (STAND_FOOT - STAND_PIVOT).length
+    run, height = STAND_FOOT.x - STAND_PIVOT.x, pivot.z - STAND_FOOT.z
+    out = math.sqrt(length ** 2 - run ** 2 - height ** 2)
+    return pivot, V(STAND_FOOT.x, pivot.y + out, STAND_FOOT.z)
+
+
+def side_stand(m):
+    before = set(MODEL.objects)
+    pivot, foot = stand_points()
+    tube("side stand leg", [pivot, pivot.lerp(foot, 0.82), foot + V(0, 0, 0.004)], [0.014, 0.012, 0.011], m.frame,
+         sides=10)
+    box("side stand foot", foot + V(0, 0.004, 0.0), (0.075, 0.034, 0.012), m.frame, bevel=0.004)
+    cyl("side stand peg", foot + V(-0.035, 0.012, 0.014), foot + V(-0.075, 0.030, 0.018), 0.008, m.alu, sides=8)
+    spring("side stand spring", pivot + V(0.010, 0.010, -0.006), pivot.lerp(foot, 0.55) + V(0.012, 0.004, 0.006), 0.008,
+           0.0018, 14, m.alu)
+    STAND.extend(added_since(before))
+    beam("stand lug", pivot + V(0, -0.03, 0.006), V(0.620, 0.090, 0.180 - DROP), 0.030, 0.016, m.frame)
+    cyl("stand pivot bolt", pivot + V(0, -0.02, 0), pivot + V(0, 0.016, 0), 0.010, m.alu, sides=8)
+
+
+# -------------------------------------------------------------------- studio
+
+VIEWS = {  # camera position, target, focal length (mm)
+    "quarter": ((3.3, 2.9, 1.35), (0.02, 0.0, 0.47), 90),
+    "side": ((0.0, 5.0, 0.8), (0.0, 0.0, 0.49), 86),
+    "right": ((0.0, -5.0, 0.8), (0.0, 0.0, 0.49), 86),
+    "front": ((5.6, 1.6, 1.3), (0.0, 0.0, 0.48), 120),
+    "rear": ((-3.2, -2.8, 1.6), (0.0, 0.0, 0.45), 88),
+    "rear_left": ((-2.9, 3.3, 1.45), (0.0, 0.0, 0.46), 88),
+}
+
+
+def aim_at(obj, position, target):
+    obj.location = position
+    obj.rotation_euler = (Vector(target) - Vector(position)).to_track_quat("-Z", "Y").to_euler()
+
+
+def studio(scene):
+    coll = bpy.data.collections.new("Studio")
+    scene.collection.children.link(coll)
+    world = bpy.data.worlds.new("studio")
+    scene.world = world
+    if not world.node_tree:
+        world.use_nodes = True
+    nodes, links = world.node_tree.nodes, world.node_tree.links
+    coord, split = nodes.new("ShaderNodeTexCoord"), nodes.new("ShaderNodeSeparateXYZ")
+    remap, ramp = nodes.new("ShaderNodeMapRange"), nodes.new("ShaderNodeValToRGB")
+    links.new(coord.outputs["Generated"], split.inputs[0])
+    links.new(split.outputs["Z"], remap.inputs["Value"])
+    remap.inputs["From Min"].default_value = -1
+    links.new(remap.outputs["Result"], ramp.inputs["Fac"])
+    stops = [(0.0, "55565a"), (0.46, "98999d"), (0.52, "4e5054"), (0.68, "c0c4cc"), (1.0, "ffffff")]
+    elements = ramp.color_ramp.elements
+    while len(elements) < len(stops):
+        elements.new(0.5)
+    for element, (position, colour) in zip(elements, stops):
+        element.position, element.color = position, (*linear(colour), 1)
+    background = nodes["Background"]
+    links.new(ramp.outputs["Color"], background.inputs["Color"])
+    background.inputs["Strength"].default_value = 1.0
+
+    me = bpy.data.meshes.new("floor")
+    me.from_pydata([(-12, -12, -0.001), (12, -12, -0.001), (12, 12, -0.001), (-12, 12, -0.001)], [], [[0, 1, 2, 3]])
+    me.materials.append(material("floor", "9a9a98", rough=0.9))
+    floor = bpy.data.objects.new("floor", me)
+    coll.objects.link(floor)
+    floor.is_shadow_catcher = True
+
+    def area(name, position, energy, size, colour=(1, 1, 1)):
+        light = bpy.data.lights.new(name, "AREA")
+        light.energy, light.size, light.color = energy, size, colour
+        ob = bpy.data.objects.new(name, light)
+        coll.objects.link(ob)
+        aim_at(ob, position, (0, 0, 0.45))
+
+    area("key", (2.0, 2.2, 3.0), 80, 2.5, (1.0, 0.98, 0.95))
+    area("fill", (0.8, -3.0, 1.7), 55, 3.0)
+    area("rim", (-2.8, 1.6, 2.0), 45, 1.5)
+
+    camera = bpy.data.objects.new("camera", bpy.data.cameras.new("camera"))
+    coll.objects.link(camera)
+    scene.camera = camera
+    position, target, camera.data.lens = VIEWS["quarter"]
+    aim_at(camera, position, target)
+
+    scene.render.engine = "CYCLES"
+    scene.cycles.use_denoising = True
+    scene.render.film_transparent = True
+    scene.view_settings.view_transform = "Standard"
+
+
+def backdrop(width, height):
+    stops = [(0.0, (232, 233, 236)), (0.45, (214, 215, 219)), (0.62, (190, 190, 194)), (1.0, (168, 168, 171))]
+    column = Image.new("RGBA", (1, height))
+    for row in range(height):
+        t = row / (height - 1)
+        (a, ca), (b, cb) = next((u, v) for u, v in zip(stops, stops[1:]) if t <= v[0])
+        k = (t - a) / (b - a)
+        column.putpixel((0, row), tuple(round(x * (1 - k) + y * k) for x, y in zip(ca, cb)) + (255,))
+    return column.resize((width, height))
+
+
+def shoot(scene, path):
+    """Render the current camera and lay it over the studio backdrop."""
+    scene.render.filepath = path
+    bpy.ops.render.render(write_still=True)
+    shot = Image.open(path).convert("RGBA")
+    image = backdrop(*shot.size)
+    alpha = shot.getchannel("A")
+    shadow = shot.convert("L").point(lambda v: 255 if v < 6 else 0)  # catcher pixels are pure black
+    soft = alpha.point(lambda a: int(a * 0.6) if a < 254 else a)
+    shot.putalpha(Image.composite(soft, alpha, shadow))
+    image.alpha_composite(shot)
+    image.convert("RGB").save(path)
+
+
+def render(scene, folder, views, size, samples):
+    os.makedirs(folder, exist_ok=True)
+    scene.render.resolution_x = scene.render.resolution_y = size
+    scene.cycles.samples = samples
+    for name in views:
+        position, target, scene.camera.data.lens = VIEWS[name]
+        aim_at(scene.camera, position, target)
+        shoot(scene, os.path.join(folder, name + ".png"))
+
+
+# ---------------------------------------------------------------------- main
+
+def build(plate="AEROX", plate_date="155·VVA", drop=EXTRA_DROP, bar_drop=EXTRA_BAR_DROP):
+    """Model the bike `drop` metres lower than in the photos, its handlebar `bar_drop` lower again."""
+    global MODEL, DROP, BAR_DROP
+    DROP, BAR_DROP = drop, bar_drop
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    WHEELS.clear()
+    STAND.clear()
+    scene = bpy.context.scene
+    MODEL = bpy.data.collections.new("Aerox 155")
+    scene.collection.children.link(MODEL)
+    with tempfile.TemporaryDirectory() as tex_dir:
+        m = Materials(tex_dir, plate, plate_date)
+    front_end(m)
+    front_fender(m)
+    for part in (nose, inner_cowl, side_wings, floor_and_belly, side_body, seat, tail, handlebar, frame_rails):
+        before = set(MODEL.objects)
+        part(m)
+        sprung(before, BAR_DROP if part is handlebar else 0.0)
+    before = set(MODEL.objects)
+    engine(m)
+    exhaust(m)
+    swung(before)
+    rear_end(m)
+    side_stand(m)
+    return scene
+
+
+def merge(name, parts, origin):
+    """Join parts into one mesh (modifiers applied) with its origin at `origin`."""
+    bpy.ops.object.select_all(action="DESELECT")
+    for ob in parts:
+        ob.select_set(True)
+    bpy.context.view_layer.objects.active = parts[0]
+    bpy.ops.object.convert(target="MESH")
+    bpy.ops.object.join()
+    ob = bpy.context.view_layer.objects.active
+    bpy.context.view_layer.update()
+    ob.data.transform(Matrix.Translation(-origin) @ ob.matrix_world)
+    ob.matrix_world = Matrix.Translation(origin)
+    ob.name = ob.data.name = name
+    if ob.data.uv_layers:  # join leaves no layer selected, which blanks the textures
+        ob.data.uv_layers.active_index = 0
+        ob.data.uv_layers[0].active_render = True
+    return ob
+
+
+def assemble(scene, frames=30):
+    """Nodes body, front_wheel, rear_wheel, side_stand and a looping one-turn-per-second spin."""
+    centre = Vector((-WHEELBASE / 2, 0, 0))
+    for ob in MODEL.objects:
+        ob.location += centre
+    bpy.context.view_layer.update()
+    spinning = {o for _, parts in WHEELS.values() for o in parts}
+    loose = spinning | set(STAND)
+    groups = [("body", Vector(), [o for o in MODEL.objects if o not in loose])]
+    groups += [(name, hub + centre, parts) for name, (hub, parts) in WHEELS.items()]
+    pivot, foot = stand_points()
+    groups += [("side_stand", pivot + centre, list(STAND))]
+    merged = [merge(name, parts, origin) for name, origin, parts in groups]
+    root = bpy.data.objects.new("Aerox_155", None)
+    MODEL.objects.link(root)
+    for ob in merged:
+        ob.parent = root
+
+    stand = merged[3]  # modelled down; rotated up for riding
+    down = foot - pivot
+    folded = V(-0.245, 0.030, -0.052)
+    stand.rotation_mode = "QUATERNION"
+    stand.rotation_quaternion = down.rotation_difference(folded)
+
+    scene.name = "roll"  # becomes the glTF animation name
+    scene.render.fps = frames
+    scene.frame_start, scene.frame_end = 0, frames
+    for ob in merged[1:3]:
+        for f in range(frames + 1):
+            ob.rotation_euler.y = 2 * math.pi * f / frames  # +Y rolls forwards
+            ob.keyframe_insert("rotation_euler", index=1, frame=f)
+    scene.frame_set(0)
+    return root
+
+
+def export(scene, folder):
+    root = assemble(scene)
+    bpy.ops.object.select_all(action="DESELECT")
+    for ob in [root, *root.children]:
+        ob.select_set(True)
+    bpy.ops.export_scene.gltf(filepath=os.path.join(folder, "aerox.glb"), export_format="GLB",
+                              use_selection=True, export_apply=True, export_animation_mode="SCENE",
+                              export_anim_scene_split_object=False)
+    bpy.context.preferences.filepaths.save_version = 0  # no .blend1 backups
+    bpy.ops.wm.save_as_mainfile(filepath=os.path.join(folder, "aerox.blend"), compress=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--out", default=HERE, help="where to write the model")
+    parser.add_argument("--plate", default="AEROX", help="number on the rear plate")
+    parser.add_argument("--plate-date", default="155·VVA", help="small line under the number")
+    parser.add_argument("--drop", type=float, default=EXTRA_DROP * 1000,
+                        help="millimetres below the ride height in the photos (default %(default).0f)")
+    parser.add_argument("--bar-drop", type=float, default=EXTRA_BAR_DROP * 1000,
+                        help="millimetres the handlebar moves down onto the body (default %(default).0f)")
+    parser.add_argument("--render", metavar="DIR", help="also render previews into DIR")
+    parser.add_argument("--views", default=",".join(VIEWS), help="comma separated: " + ",".join(VIEWS))
+    parser.add_argument("--frame", type=int, default=0, help="animation frame to preview")
+    parser.add_argument("--size", type=int, default=1074)
+    parser.add_argument("--samples", type=int, default=64)
+    args = parser.parse_args()
+
+    scene = build(args.plate, args.plate_date, args.drop / 1000, args.bar_drop / 1000)
+    studio(scene)
+    os.makedirs(args.out, exist_ok=True)
+    export(scene, os.path.abspath(args.out))
+    scene.frame_set(args.frame)
+    if args.render:
+        render(scene, os.path.abspath(args.render), args.views.split(","), args.size, args.samples)
+
+
+if __name__ == "__main__":
+    main()
