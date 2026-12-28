@@ -291,8 +291,9 @@ MODEL = None  # collection every part is linked into
 WHEELS = {}  # node name -> (hub, parts that spin with it)
 STAND = []  # parts of the side stand
 EXTRA_DROP = 0.055  # default for --drop: this much lower than in the photos
-EXTRA_BAR_DROP = 0.078  # default for --bar-drop: the handlebar comes this much closer to the body
+EXTRA_BAR_DROP = 0.058  # default for --bar-drop: the handlebar comes this much closer to the body
 BAR_CUT = 0.044  # taken off each side of the handlebar, so the switches sit against its cover
+BAR_FLUSH = 0.078  # the --bar-drop at which the handlebar cover sits right on the nose
 DROP = 0.0  # how far the body sits below where it was in the photos (build() sets it)
 BAR_DROP = 0.0  # how much further the handlebar sits down on the body (build() sets it)
 
@@ -1349,6 +1350,15 @@ def handlebar(m):
                                                                           vis_low],
                        [rear_low, side_low, under], [side_low, front_mid, vis_low, under]], m.black,
          core=(1.04, 0.0, 0.88), sharp=60, crown=0.002)
+    if 0.040 < BAR_DROP < BAR_FLUSH:
+        # raised off the nose again: a skirt under the cover closes what would be a see-through slot
+        flush = BAR_FLUSH - 0.040
+        sink = V(0, 0, BAR_DROP - BAR_FLUSH - 0.006)  # back to where the flush cover's edge was, and a little in
+        seat = [p("rim_low") + V(0.034, 0, 0.6 * flush), V(1.000, 0.140, 0.862 - 0.25 * flush), Vector(front_mid),
+                p("visor_low") + V(0, 0, flush)]
+        edge = [rear_low, Vector(side_low), Vector(front_mid), vis_low]
+        skin("bar skirt", [[edge[i], edge[i + 1], seat[i + 1] + sink, seat[i] + sink] for i in range(3)], m.black,
+             core=(1.04, 0.0, 0.84), sharp=60)
     v_top_c, v_mid, v_mid_c = (1.012, 0.0, 1.014), (1.096, 0.088, 0.934), (1.128, 0.0, 0.958)
     v_top, v_shoulder = (1.002, 0.066, 1.008), (1.040, 0.108, 0.972)
     skin("visor", [[v_top_c, v_top, v_shoulder, v_mid_c], [v_mid_c, v_shoulder, v_mid],
