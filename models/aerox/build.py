@@ -21,7 +21,9 @@ photos are not needed to build.
 
 On top of that the owner asked for it lower still, without the air filter box,
 and with "double Bi-LED, sipit" headlights: a masked lens, slim lit brows and a
-ringed projector each side of the nose tip.
+ringed projector each side of the nose tip.  The right-hand side follows a second
+set of references: a billet radiator guard, a billet arm and a Shijiro "CT RC"
+style open exhaust, with the same shock as on the left.
 --drop (millimetres) lets the body down onto its wheels, the fork sliding up
 through the clamps and the engine unit swinging on shortened rear shocks, and
 --bar-drop pushes the handlebar down onto the front of the body.
@@ -36,6 +38,7 @@ import bmesh
 import numpy as np
 from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
+from mathutils.geometry import tessellate_polygon
 from PIL import Image, ImageDraw, ImageFont
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -159,6 +162,44 @@ def plate_image(number, date, w=500, h=250):
     return image
 
 
+def mesh_image(size=64):
+    """Radiator core: bright diamond wire over a dark ground."""
+    image = Image.new("RGB", (size, size), (24, 25, 28))
+    d = ImageDraw.Draw(image)
+    for k in range(-size, 2 * size, 16):
+        d.line([(k, 0), (k + size, size)], fill=(160, 164, 170), width=2)
+        d.line([(k, size), (k + size, 0)], fill=(160, 164, 170), width=2)
+    return image
+
+
+def burnt_image(w=16, h=256):
+    """Heat colours of a titanium end cone, from the neck (bottom of the picture) to the lip (top)."""
+    stops = [(0.0, (140, 128, 112)), (0.10, (52, 72, 160)), (0.24, (58, 122, 212)), (0.38, (108, 66, 150)),
+             (0.52, (168, 112, 64)), (0.68, (200, 168, 106)), (0.80, (142, 80, 112)), (0.90, (72, 60, 142)),
+             (1.0, (34, 62, 150))]
+    column = Image.new("RGB", (1, h))
+    for row in range(h):
+        t = 1 - row / (h - 1)
+        (a, ca), (b, cb) = next((u, v) for u, v in zip(stops, stops[1:]) if t <= v[0])
+        k = (t - a) / (b - a)
+        column.putpixel((0, row), tuple(round(x * (1 - k) + y * k) for x, y in zip(ca, cb)))
+    return column.resize((w, h))
+
+
+def badge_image(w=440, h=126):
+    """The maker's plate on the silencer."""
+    image = Image.new("RGB", (w, h), (192, 194, 196))
+    d = ImageDraw.Draw(image)
+    d.rounded_rectangle([9, 9, w - 10, h - 10], radius=26, fill=(20, 22, 32))
+    d.text((w / 2, h * 0.40), "SHIJIRO", font=font(72), anchor="mm", fill=(234, 236, 240), stroke_width=3,
+           stroke_fill=(234, 236, 240))
+    d.line([(52, h * 0.66), (w - 52, h * 0.66)], fill=(196, 40, 40), width=5)
+    d.text((w / 2, h * 0.80), "T I T A N I U M", font=font(21), anchor="mm", fill=(128, 178, 236), stroke_width=1,
+           stroke_fill=(128, 178, 236))
+    return image.transform((w, h), Image.Transform.AFFINE, (1, 0.16, -0.08 * h, 0, 1, 0),
+                           resample=Image.Resampling.BICUBIC, fillcolor=(192, 194, 196))
+
+
 # ----------------------------------------------------------------- materials
 
 def linear(hex_rgb):
@@ -224,6 +265,14 @@ class Materials:
         self.blue = material("blue badge", "1d55a8", metal=0.3, rough=0.3, coat=0.8)
         self.gold = material("logo gold", "b79c66", metal=1.0, rough=0.28)
         self.spring = material("spring black", "111214", metal=0.7, rough=0.3)
+        self.billet = material("billet aluminium", "d8d9dc", metal=1.0, rough=0.23)
+        self.anodized = material("anodised blue", "1b5fd0", metal=1.0, rough=0.2)
+        self.stainless = material("brushed stainless", "c4c0b7", metal=1.0, rough=0.3)
+        self.heat = material("heat tinted stainless", "9a795a", metal=1.0, rough=0.27)
+        self.weld = material("weld bronze", "b58a4a", metal=1.0, rough=0.3)
+        self.core = textured("radiator mesh", mesh_image(), tex_dir, metal=0.6, rough=0.45, extension="REPEAT")
+        self.titanium = textured("burnt titanium", burnt_image(), tex_dir, metal=0.95, rough=0.2)
+        self.badge = textured("silencer badge", badge_image(), tex_dir, metal=0.4, rough=0.3, coat=0.5)
         self.carbon = textured("carbon fibre", carbon_image(), tex_dir, metal=0.3, rough=0.22, coat=1.0,
                                extension="REPEAT")
         self.plate = textured("number plate", plate_image(plate, plate_date), tex_dir, rough=0.35, coat=0.3)
@@ -679,6 +728,44 @@ def prism(name, poly, y, thickness, mat, bevel=0.0025):
     if bevel:
         bevelled(ob, bevel, 35)
     return ob
+
+
+def plate(name, outline, holes, y, thickness, mat, bevel=0.0025):
+    """A flat machined part: a side-view (x, z) outline with holes cut through, `thickness` along Y."""
+    loops = [outline] + list(holes)
+    flat = [q for loop in loops for q in loop]
+    tris = tessellate_polygon([[Vector((x, z, 0.0)) for x, z in loop] for loop in loops])
+    n = len(flat)
+    verts = [(x, y + d, z) for d in (-thickness / 2, thickness / 2) for x, z in flat]
+    faces = [list(t) for t in tris] + [[i + n for i in t] for t in tris]
+    start = 0
+    for loop in loops:
+        k = len(loop)
+        faces += [[start + i, start + (i + 1) % k, start + (i + 1) % k + n, start + i + n] for i in range(k)]
+        start += k
+    ob = mesh_object(name, verts, faces, mat, sharp=35)
+    if bevel:
+        bevelled(ob, bevel, 35)
+    return ob
+
+
+def circle(x, z, r, n=20):
+    return [(x + r * math.cos(2 * math.pi * i / n), z + r * math.sin(2 * math.pi * i / n)) for i in range(n)]
+
+
+def slot(x, z, width, height, lean, cut=0.006):
+    """A leaning slot with its corners taken off, as a milling cutter leaves it."""
+    e = lean * cut / height
+    return [(x + cut, z), (x + width - cut, z), (x + width + e, z + cut), (x + width + lean - e, z + height - cut),
+            (x + width + lean - cut, z + height), (x + lean + cut, z + height), (x + lean - e, z + height - cut),
+            (x + e, z + cut)]
+
+
+def bolt(centre, axis, r, mat, m, length=0.008):
+    """A socket-head screw standing out of a face."""
+    centre, axis = Vector(centre), Vector(axis).normalized()
+    cyl("bolt head", centre, centre + axis * length, r, mat, sides=20)
+    cyl("bolt socket", centre + axis * length, centre + axis * (length + 0.0006), r * 0.45, m.dark, sides=6)
 
 
 def plaque(name, centre, normal, up, width, height, thickness, face, edge):
@@ -1213,6 +1300,77 @@ def frame_rails(m):
                             V(-0.050, s * 0.070, 0.720)], 0.018, m.frame, sides=10)
 
 
+RADIATOR = [(0.340, 0.385), (0.395, 0.414), (0.532, 0.404), (0.562, 0.332), (0.552, 0.232), (0.506, 0.196),
+            (0.384, 0.194), (0.336, 0.244)]  # side view of the guard, at photo height
+
+
+def inset(outline, k):
+    cx, cz = (sum(c) / len(outline) for c in zip(*outline))
+    return [(cx + (x - cx) * k, cz + (z - cz) * k) for x, z in outline]
+
+
+def clip_line(point, along, outline):
+    """How far a line may run either way from `point` and stay inside a convex (x, z) outline."""
+    cx, cz = (sum(c) / len(outline) for c in zip(*outline))
+    low, high = -9.0, 9.0
+    for (ax, az), (bx, bz) in zip(outline, outline[1:] + outline[:1]):
+        nx, nz = az - bz, bx - ax
+        if nx * (cx - ax) + nz * (cz - az) < 0:
+            nx, nz = -nx, -nz
+        rate = nx * along[0] + nz * along[1]
+        if abs(rate) > 1e-9:
+            t = -(nx * (point[0] - ax) + nz * (point[1] - az)) / rate
+            low, high = (max(low, t), high) if rate > 0 else (low, min(high, t))
+    return low, high
+
+
+def radiator(m):
+    """The radiator on the right of the engine behind a machined ("billet") guard with slanting bars."""
+    inner = inset(RADIATOR, 0.83)
+    plate("radiator", inset(RADIATOR, 0.96), [], -0.102, 0.042, m.engine, 0.006)
+    face = inner[::-1]  # anticlockwise seen from the right
+    mesh_object("radiator core", [(x, -0.125, z) for x, z in face], [list(range(len(face)))], m.core,
+                face_uvs=[[(x * 24, z * 24) for x, z in face]], recalc=False)
+    plate("radiator guard", RADIATOR, [inner], -0.137, 0.024, m.billet, 0.004)
+    along, across = (0.55, -0.835), (0.835, 0.55)
+    for k in range(6):
+        mid = tuple(c + n * (k - 2.3) * 0.031 for c, n in zip((0.452, 0.303), across))
+        low, high = clip_line(mid, along, RADIATOR)
+        if high - low > 0.04:
+            a, b = (V(mid[0] + along[0] * t, -0.153, mid[1] + along[1] * t) for t in (low + 0.004, high - 0.004))
+            beam("radiator bar", a, b, 0.012, 0.0095, m.billet, 0.003)
+    # the solid, faceted part of the guard at the back
+    plate("radiator shroud", [(0.337, 0.384), (0.393, 0.412), (0.448, 0.407), (0.430, 0.352), (0.403, 0.308),
+                              (0.394, 0.197), (0.368, 0.206), (0.337, 0.246)], [], -0.158, 0.018, m.billet, 0.007)
+    plate("radiator shroud", [(0.350, 0.372), (0.398, 0.400), (0.432, 0.394), (0.408, 0.338), (0.386, 0.300),
+                              (0.378, 0.232), (0.352, 0.258)], [], -0.171, 0.009, m.billet, 0.0045)
+    for x, z in ((0.362, 0.372), (0.520, 0.386), (0.545, 0.252), (0.492, 0.208), (0.350, 0.250)):
+        bolt((x, -0.147, z), (0, -1, 0), 0.0068, m.chrome, m, 0.020 if x < 0.4 else 0.009)
+    cyl("radiator cap", V(0.428, -0.108, 0.405), V(0.428, -0.108, 0.430), 0.018, m.billet)
+    cyl("radiator cap top", V(0.428, -0.108, 0.430), V(0.428, -0.108, 0.437), 0.013, m.frame)
+    tube("coolant hose", [V(0.680, -0.075, 0.300), V(0.628, -0.102, 0.362), V(0.562, -0.106, 0.396),
+                          V(0.515, -0.104, 0.386)], 0.014, m.rubber, smooth=8)
+
+
+def right_arm(m):
+    """The machined right-hand arm: axle plate, shock lug, a slotted beam to the engine and a tab for the exhaust."""
+    outline = [(-0.052, 0.232), (-0.056, 0.284), (-0.042, 0.332), (-0.014, 0.346), (0.012, 0.332), (0.040, 0.300),
+               (0.098, 0.292), (0.104, 0.350), (0.119, 0.367), (0.135, 0.352), (0.144, 0.290), (0.332, 0.283),
+               (0.372, 0.264), (0.374, 0.224), (0.332, 0.201), (0.060, 0.204), (0.004, 0.204), (-0.038, 0.211)]
+    holes = [slot(0.064 + i * 0.043, 0.221, 0.022, 0.048, 0.014) for i in range(6)]
+    holes += [circle(-0.031, 0.297, 0.010), circle(0.024, 0.286, 0.012)]
+    plate("right arm", outline, holes, -0.111, 0.022, m.billet, 0.003)
+    for a, b in (((0.058, 0.2115), (0.336, 0.209)), ((0.150, 0.280), (0.330, 0.2755))):  # raised ribs
+        beam("right arm rib", V(a[0], -0.123, a[1]), V(b[0], -0.123, b[1]), 0.006, 0.008, m.billet, 0.002)
+    for x, z, out, r in ((0.352, 0.262, 0.122, 0.0095), (0.352, 0.226, 0.122, 0.0095), (-0.016, 0.312, 0.140, 0.011)):
+        bolt((x, -out, z), (0, -1, 0), r, m.anodized, m)
+    hub = REAR_HUB
+    lathe("rear axle cap", hub + V(0, -0.122, 0), (0, -1, 0),
+          [(0.030, 0.0), (0.030, 0.003), (0.022, 0.006), (0.021, 0.016), (0.018, 0.019), (0.0005, 0.019)], m.anodized,
+          seg=40)
+    cyl("rear axle socket", hub + V(0, -0.141, 0), hub + V(0, -0.1418, 0), 0.009, m.dark, sides=6)
+
+
 def engine(m):
     # continuously variable transmission case along the left side
     front, rear = (0.415, 0.262, 0.092), (0.072, 0.220, 0.078)
@@ -1265,14 +1423,7 @@ def engine(m):
          sides=8, smooth=8)
     box("cylinder head", V(0.678, -0.005, 0.278), (0.062, 0.142, 0.138), m.alu, (0, math.radians(-10), 0), 0.022)
     box("head cover", V(0.718, -0.005, 0.284), (0.024, 0.104, 0.096), m.engine, (0, math.radians(-10), 0), 0.012)
-    lathe("radiator", V(0.425, -0.072, 0.262), (0, -1, 0),
-          [(0.108, 0.0), (0.108, 0.050), (0.096, 0.064), (0.044, 0.068), (0.0005, 0.068)], m.matte, seg=40, sharp=30)
-    for i in range(7):
-        z = 0.202 + i * 0.020
-        half = math.sqrt(max(0.0, 0.090 ** 2 - (z - 0.262) ** 2))
-        beam("radiator slat", V(0.425 - half, -0.141, z), V(0.425 + half, -0.141, z), 0.007, 0.007, m.lining, 0.002)
-    tube("coolant hose", [V(0.680, -0.075, 0.300), V(0.600, -0.110, 0.345), V(0.480, -0.100, 0.370)], 0.014, m.rubber,
-         smooth=8)
+    radiator(m)
     cyl("engine pivot", V(0.515, -0.150, 0.285), V(0.515, 0.150, 0.285), 0.016, m.alu, sides=10)
     # centre stand, folded up
     for s in (1, -1):
@@ -1283,21 +1434,102 @@ def engine(m):
     spring("stand spring", V(0.245, 0.095, 0.130), V(0.360, 0.110, 0.165), 0.009, 0.0016, 12, m.spring)
 
 
+def cone_uv(name, start, axis, profile, length, mat, seg=56):
+    """A lathed (radius, distance) profile carrying a picture that runs along its axis."""
+    e1 = axis.orthogonal().normalized()
+    e2 = axis.cross(e1)
+    m = len(profile)
+    verts, faces, uvs = [], [], []
+    for i in range(seg):
+        angle = 2 * math.pi * i / seg
+        spoke = e1 * math.cos(angle) + e2 * math.sin(angle)
+        verts += [start + axis * t + spoke * r for r, t in profile]
+    for i in range(seg):
+        for j in range(m - 1):
+            a, b = i * m + j, (i + 1) % seg * m + j
+            faces.append([a, b, b + 1, a + 1])
+            u0, u1 = i / seg, (i + 1) / seg
+            v0, v1 = profile[j][1] / length, profile[j + 1][1] / length
+            uvs.append([(u0, v0), (u1, v0), (u1, v1), (u0, v1)])
+    mesh_object(name, verts, faces, mat, face_uvs=uvs, sharp=40)
+
+
+def wrapped_label(name, start, axis, up, out, radius, near, far, half_angle, mat, n=12):
+    """A label bent round a tube, facing `out`, from `near` to `far` along the axis (reads from far to near)."""
+    verts, faces, uvs = [], [], []
+    for j in range(n + 1):
+        angle = -half_angle + 2 * half_angle * j / n
+        spoke = out * math.cos(angle) + up * math.sin(angle)
+        verts += [start + axis * near + spoke * radius, start + axis * far + spoke * radius]
+    for j in range(n):
+        k = 2 * j
+        faces.append([k, k + 2, k + 3, k + 1])
+        uvs.append([(1, j / n), (1, (j + 1) / n), (0, (j + 1) / n), (0, j / n)])
+    mesh_object(name, verts, faces, mat, face_uvs=uvs, recalc=False)
+
+
 def exhaust(m):
-    tube("header", [V(0.660, -0.040, 0.215), V(0.610, -0.085, 0.140), V(0.440, -0.125, 0.130), V(0.290, -0.140, 0.215),
-                    V(0.170, -0.168, 0.300)], 0.020, m.frame, sides=14, smooth=10)
-    end = V(-0.200, -0.212, 0.492)
-    start = V(0.185, -0.172, 0.305)
+    """A Shijiro "CT RC" style open pipe on the right: stainless header, sprung slip joint, round silencer
+    with the maker's plate, a hanger and a burnt titanium end cone."""
+    radius = 0.0215
+    hot = [V(0.662, -0.040, 0.214), V(0.652, -0.064, 0.162), V(0.606, -0.094, 0.132), V(0.515, -0.119, 0.125)]
+    cool = [hot[-1], V(0.420, -0.135, 0.133), V(0.346, -0.150, 0.167), V(0.306, -0.161, 0.224),
+            V(0.268, -0.171, 0.261)]
+    tube("header", hot, radius, m.heat, sides=16, smooth=10)
+    tube("header", cool, radius, m.stainless, sides=16, smooth=10)
+    box("exhaust flange", V(0.665, -0.040, 0.219), (0.014, 0.070, 0.044), m.stainless, (0, math.radians(-10), 0), 0.006)
+    for dy in (-0.025, 0.025):
+        bolt((0.671, -0.040 + dy, 0.219), (1, 0, 0), 0.007, m.chrome, m)
+    for path_, at in ((hot, 1), (hot, 2), (hot, 3), (cool, 1), (cool, 2), (cool, 3)):
+        tangent = (path_[min(at + 1, len(path_) - 1)] - path_[at - 1]).normalized()
+        lathe("weld", path_[at] - tangent * 0.004, tangent,
+              [(radius, 0.0), (radius + 0.0014, 0.002), (radius + 0.0014, 0.006), (radius, 0.008)], m.weld, seg=32)
+
+    start, end = V(0.232, -0.180, 0.281), V(-0.028, -0.210, 0.399)
     axis = (end - start).normalized()
     length = (end - start).length
-    lathe("muffler", start, axis,
-          [(0.022, 0.0), (0.050, 0.050), (0.058, 0.090), (0.060, length - 0.050), (0.055, length - 0.012),
-           (0.044, length), (0.022, length - 0.010), (0.0005, length - 0.010)], m.engine, seg=48)
-    lathe("muffler cap", start + axis * (length - 0.062), axis, [(0.0605, 0.0), (0.0625, 0.004), (0.0605, 0.010)],
-          m.frame, seg=48)
-    cyl("muffler outlet", end - axis * 0.012, end + axis * 0.012, 0.016, m.frame)
-    cyl("outlet hole", end + axis * 0.0122, end + axis * 0.0128, 0.012, m.dark)
-    tube("muffler hanger", [V(0.050, -0.188, 0.420), V(0.080, -0.110, 0.460)], 0.011, m.frame, sides=8)
+    up = (V(0, 0, 1) - axis * axis.z).normalized()
+    out = (V(0, -1, 0) + axis * axis.y).normalized()
+    tube("link pipe", [cool[-1], start + axis * 0.004], 0.0245, m.heat, sides=20)
+    lathe("link ring", start - axis * 0.026, axis, [(0.0245, 0.0), (0.0275, 0.003), (0.0275, 0.012), (0.0245, 0.015)],
+          m.titanium, seg=40)
+    lathe("silencer", start, axis,
+          [(0.0245, -0.008), (0.030, 0.0), (0.043, 0.015), (0.044, 0.019), (0.044, length - 0.019),
+           (0.043, length - 0.015), (0.030, length), (0.0005, length)], m.stainless, seg=56)
+    for t in (0.024, length - 0.038):
+        lathe("silencer band", start, axis,
+              [(0.0442, t), (0.0456, t + 0.002), (0.0456, t + 0.012), (0.0442, t + 0.014)], m.stainless, seg=56)
+        for i in range(7):
+            angle = -2.1 + i * 0.7
+            spot = start + axis * (t + 0.007) + (out * math.cos(angle) + up * math.sin(angle)) * 0.0456
+            ellipsoid("rivet", spot, (0.0032, 0.0032, 0.0032), m.chrome, seg=10)
+    wrapped_label("silencer badge", start, axis, up, out, 0.0448, 0.060, 0.196, 0.47, m.badge)
+
+    # the springs that hold the slip joint together
+    for side in (up, out):
+        a, b = V(0.316, -0.158, 0.213) + side * 0.029, start + axis * 0.020 + side * 0.047
+        spring("exhaust spring", a, b, 0.0062, 0.0016, 11, m.chrome)
+        tube("spring sleeve", [a.lerp(b, 0.34), a.lerp(b, 0.66)], 0.0092, m.rubber, sides=12)
+        for hook, foot in ((a, V(0.316, -0.158, 0.213) + side * 0.020), (b, start + axis * 0.020 + side * 0.038)):
+            cyl("spring hook", foot, hook, 0.003, m.stainless, sides=8)
+
+    # hanger: a flat tab from the silencer to the lug on the arm
+    top, eye = start + axis * 0.128 + up * 0.030 - out * 0.028, V(0.119, -0.134, 0.348)
+    beam("silencer hanger", top, eye, 0.030, 0.008, m.stainless, 0.002)
+    cyl("hanger eye", eye + V(0, 0.012, 0), eye + V(0, -0.012, 0), 0.017, m.stainless)
+    cyl("hanger bush", eye + V(0, -0.012, 0), eye + V(0, -0.0135, 0), 0.011, m.rubber)
+    bolt(eye + V(0, -0.0135, 0), (0, -1, 0), 0.007, m.anodized, m)
+
+    # neck and open end cone ("brong": nothing inside to quieten it)
+    cyl("silencer neck", end, end + axis * 0.022, 0.0285, m.stainless, sides=40)
+    lathe("neck ring", end + axis * 0.008, axis, [(0.0285, 0.0), (0.0325, 0.002), (0.0325, 0.009), (0.0285, 0.011)],
+          m.stainless, seg=40)
+    mouth = end + axis * 0.019
+    cone_uv("end cone", mouth, axis,
+            [(0.0300, 0.0), (0.0305, 0.012), (0.0330, 0.026), (0.0362, 0.052), (0.0392, 0.078), (0.0418, 0.104),
+             (0.0410, 0.108), (0.0385, 0.106)], 0.108, m.titanium)
+    lathe("end cone inside", mouth, axis, [(0.0386, 0.106), (0.0300, 0.040), (0.0240, 0.010), (0.0005, 0.010)],
+          m.dark, seg=48)
 
 
 def rear_end(m):
@@ -1305,13 +1537,12 @@ def rear_end(m):
     down = V(0, 0, -DROP)
     before = set(MODEL.objects)
     cast_wheel("rear", hub, REAR_TYRE, REAR_RIM, math.radians(95), 0.066, 0.040, m)
-    revolve("rear brake drum", [(0.030, -0.034), (0.092, -0.032), (0.100, -0.022), (0.100, 0.022), (0.092, 0.032),
+    revolve("rear brake drum", [(0.030, -0.004), (0.092, -0.002), (0.100, 0.006), (0.100, 0.022), (0.092, 0.032),
                                 (0.030, 0.034)], hub, m.polished, seg=64, closed=False)
     WHEELS["rear_wheel"] = (hub.copy(), added_since(before))
     cyl("rear axle", hub + V(0, -0.120, 0), hub + V(0, 0.070, 0), 0.011, m.chrome)
-    cyl("rear axle nut", hub + V(0, -0.120, 0), hub + V(0, -0.104, 0), 0.020, m.frame, sides=6)
     before = set(MODEL.objects)
-    beam("right swing arm", V(0.000, -0.112, 0.258), V(0.330, -0.105, 0.232), 0.022, 0.055, m.engine, 0.008)
+    right_arm(m)
     swung(before)
     for s in (1, -1):
         top, low = V(0.082, s * 0.124, 0.558) + down, swing() @ V(-0.016, s * 0.122, 0.312)
@@ -1399,12 +1630,24 @@ VIEWS = {  # camera position, target, focal length (mm)
     "front": ((5.6, 1.6, 1.3), (0.0, 0.0, 0.48), 120),
     "rear": ((-3.2, -2.8, 1.6), (0.0, 0.0, 0.45), 88),
     "rear_left": ((-2.9, 3.3, 1.45), (0.0, 0.0, 0.46), 88),
+    "rear_right": ((-2.9, -3.3, 1.45), (0.0, 0.0, 0.46), 88),
+}
+LIGHTS = {  # position, energy, size, colour; written for a camera on the left (+Y)
+    "key": ((2.0, 2.2, 3.0), 80, 2.5, (1.0, 0.98, 0.95)),
+    "fill": ((0.8, -3.0, 1.7), 55, 3.0, (1.0, 1.0, 1.0)),
+    "rim": ((-2.8, 1.6, 2.0), 45, 1.5, (1.0, 1.0, 1.0)),
 }
 
 
 def aim_at(obj, position, target):
     obj.location = position
     obj.rotation_euler = (Vector(target) - Vector(position)).to_track_quat("-Z", "Y").to_euler()
+
+
+def light_from(side):
+    """Put the key light on the camera's side of the bike: 1 for its left, -1 for its right."""
+    for name, ((x, y, z), *_) in LIGHTS.items():
+        aim_at(bpy.data.objects[name], (x, y * side, z), (0, 0, 0.45))
 
 
 def studio(scene):
@@ -1438,16 +1681,11 @@ def studio(scene):
     coll.objects.link(floor)
     floor.is_shadow_catcher = True
 
-    def area(name, position, energy, size, colour=(1, 1, 1)):
+    for name, (position, energy, size, colour) in LIGHTS.items():
         light = bpy.data.lights.new(name, "AREA")
         light.energy, light.size, light.color = energy, size, colour
-        ob = bpy.data.objects.new(name, light)
-        coll.objects.link(ob)
-        aim_at(ob, position, (0, 0, 0.45))
-
-    area("key", (2.0, 2.2, 3.0), 80, 2.5, (1.0, 0.98, 0.95))
-    area("fill", (0.8, -3.0, 1.7), 55, 3.0)
-    area("rim", (-2.8, 1.6, 2.0), 45, 1.5)
+        coll.objects.link(bpy.data.objects.new(name, light))
+    light_from(1)
 
     camera = bpy.data.objects.new("camera", bpy.data.cameras.new("camera"))
     coll.objects.link(camera)
@@ -1493,6 +1731,7 @@ def render(scene, folder, views, size, samples):
     for name in views:
         position, target, scene.camera.data.lens = VIEWS[name]
         aim_at(scene.camera, position, target)
+        light_from(-1 if position[1] < 0 else 1)
         shoot(scene, os.path.join(folder, name + ".png"))
 
 
