@@ -5,7 +5,7 @@
     python build.py                        # writes aerox.blend and aerox.glb here
     python build.py --render previews      # also renders the preview views
     python build.py --plate "AB 1234 CD" --plate-date "01·30"
-    python build.py --drop 0 --bar-drop 0  # ride height and handlebar as in the photos
+    python build.py --drop 0 --bar-drop 0  # ride height and handlebar height as in the photos
 
 The GLB holds the nodes body, front_wheel, rear_wheel (origins on the axles) and
 side_stand (folded up; set its rotation to zero to put it down), plus a looping
@@ -26,7 +26,8 @@ set of references: a billet radiator guard, a billet arm and a Shijiro "CT RC"
 style open exhaust, with the same shock as on the left.
 --drop (millimetres) lets the body down onto its wheels, the fork sliding up
 through the clamps and the engine unit swinging on shortened rear shocks, and
---bar-drop pushes the handlebar down onto the front of the body.
+--bar-drop pushes the handlebar down onto the front of the body; the bar is also
+a little shorter than in the photos (BAR_CUT).
 """
 import argparse
 import math
@@ -64,9 +65,9 @@ def V(x, y, z):
 P = {
     # nose: black insert and the teal cowl beside it
     "v_tip": (1.446, 0.0, 0.557), "ins_tip": (1.371, 0.0, 0.659), "ins_side": (1.330, 0.063, 0.694),
-    "ins_top": (1.229, 0.088, 0.778), "ins_c1": (1.292, 0.0, 0.735), "ins_c2": (1.208, 0.0, 0.793),
-    "ins_c3": (1.165, 0.0, 0.782), "k1": (1.325, 0.130, 0.698), "k2": (1.226, 0.176, 0.762),
-    "cowl_ftop": (1.207, 0.119, 0.787), "cowl_rtop": (1.058, 0.210, 0.786), "cowl_rear": (1.006, 0.212, 0.758),
+    "ins_top": (1.229, 0.088, 0.791), "ins_c1": (1.292, 0.0, 0.752), "ins_c2": (1.208, 0.0, 0.810),
+    "ins_c3": (1.165, 0.0, 0.800), "k1": (1.325, 0.130, 0.705), "k2": (1.226, 0.176, 0.773),
+    "cowl_ftop": (1.207, 0.119, 0.802), "cowl_rtop": (1.058, 0.210, 0.786), "cowl_rear": (1.006, 0.212, 0.758),
     "cowl_mid": (1.145, 0.224, 0.695), "cowl_rlow": (1.261, 0.208, 0.669),
     # headlight and its light strip
     "drl_tip": (1.211, 0.211, 0.736), "drl_1": (1.300, 0.157, 0.669), "drl_2": (1.378, 0.081, 0.622),
@@ -97,14 +98,19 @@ DRL = [(1.449, 0.0, 0.557), (1.378, 0.081, 0.622), (1.300, 0.157, 0.669), (1.211
 FENDER_TOP = [(1.580, 0.0, 0.398), (1.471, 0.0, 0.475), (1.370, 0.0, 0.512), (1.274, 0.0, 0.513), (1.189, 0.0, 0.486)]
 FENDER_LOW = [(1.562, 0.036, 0.394), (1.473, 0.079, 0.420), (1.382, 0.089, 0.440), (1.287, 0.092, 0.430),
               (1.193, 0.085, 0.442)]
-HUGGER = [(0.016, 0.091, 0.590), (-0.082, 0.093, 0.524), (-0.152, 0.086, 0.449), (-0.232, 0.070, 0.385),
-          (-0.308, 0.036, 0.318)]
+# the rear guard: its side edges (x, half width, z) and its spine
+HUGGER = [(0.030, 0.108, 0.606), (-0.060, 0.106, 0.540), (-0.125, 0.092, 0.464), (-0.185, 0.078, 0.420),
+          (-0.232, 0.052, 0.376), (-0.254, 0.014, 0.352)]
+HUGGER_SPINE = [(0.030, 0.0, 0.662), (-0.050, 0.0, 0.641), (-0.112, 0.0, 0.595), (-0.172, 0.0, 0.508),
+                (-0.224, 0.0, 0.428), (-0.260, 0.0, 0.356)]
 # seat stations: x, top centre z, crease half width, crease z, bottom half width, bottom z
-SEAT = [(0.832, 0.606, 0.030, 0.592, 0.040, 0.534), (0.805, 0.625, 0.052, 0.608, 0.066, 0.516),
-        (0.740, 0.637, 0.064, 0.624, 0.084, 0.506), (0.600, 0.663, 0.109, 0.640, 0.136, 0.513),
-        (0.460, 0.698, 0.158, 0.671, 0.167, 0.566), (0.340, 0.743, 0.169, 0.721, 0.168, 0.656),
-        (0.200, 0.789, 0.127, 0.776, 0.146, 0.744), (0.050, 0.830, 0.056, 0.814, 0.064, 0.790),
-        (0.030, 0.828, 0.030, 0.815, 0.040, 0.798)]
+SEAT = [(0.832, 0.560, 0.030, 0.550, 0.040, 0.532), (0.805, 0.586, 0.052, 0.572, 0.066, 0.516),
+        (0.760, 0.625, 0.061, 0.612, 0.080, 0.508), (0.700, 0.636, 0.080, 0.620, 0.101, 0.504),
+        (0.600, 0.644, 0.109, 0.624, 0.136, 0.514), (0.520, 0.655, 0.137, 0.632, 0.152, 0.538),
+        (0.450, 0.678, 0.160, 0.652, 0.167, 0.568), (0.390, 0.718, 0.162, 0.690, 0.163, 0.612),
+        (0.325, 0.761, 0.158, 0.737, 0.156, 0.660), (0.250, 0.777, 0.136, 0.761, 0.142, 0.722),
+        (0.160, 0.791, 0.096, 0.777, 0.108, 0.748), (0.060, 0.803, 0.058, 0.790, 0.068, 0.776),
+        (0.030, 0.800, 0.030, 0.790, 0.040, 0.778)]
 
 
 # outlines and feature lines that run in one sweep through several of the points
@@ -257,7 +263,8 @@ class Materials:
         self.guide = material("lit light guide", "eef4ff", rough=0.25, coat=1.0, glow=("eaf2ff", 1.0))
         self.biled = material("Bi-LED lens", "a9c0da", metal=0.7, rough=0.02, coat=1.0, glow=("cfe0ff", 0.3))
         self.smoke = material("smoked lamp lens", "565b61", metal=0.6, rough=0.1, coat=1.0)
-        self.visor = material("smoked screen", "0a1012", metal=0.15, rough=0.015, coat=1.0)
+        self.visor = material("smoked screen", "05070a", metal=0.0, rough=0.2, coat=0.2)
+        self.visor.node_tree.nodes["Principled BSDF"].inputs["Specular IOR Level"].default_value = 0.22
         self.gauge = material("instrument glass", "8b959b", metal=0.55, rough=0.08, coat=1.0)
         self.red = material("tail light lens", "7a0a12", metal=0.35, rough=0.06, coat=1.0)
         self.reflector = material("red reflector", "a80c13", rough=0.14, coat=1.0)
@@ -284,7 +291,8 @@ MODEL = None  # collection every part is linked into
 WHEELS = {}  # node name -> (hub, parts that spin with it)
 STAND = []  # parts of the side stand
 EXTRA_DROP = 0.055  # default for --drop: this much lower than in the photos
-EXTRA_BAR_DROP = 0.048  # default for --bar-drop: the handlebar comes this much closer to the body
+EXTRA_BAR_DROP = 0.078  # default for --bar-drop: the handlebar comes this much closer to the body
+BAR_CUT = 0.044  # taken off each side of the handlebar, so the switches sit against its cover
 DROP = 0.0  # how far the body sits below where it was in the photos (build() sets it)
 BAR_DROP = 0.0  # how much further the handlebar sits down on the body (build() sets it)
 
@@ -790,6 +798,40 @@ def grid_surface(name, rows, mat, thick=0.004, mirror=False, bevel=0.0, core=Non
     return skin(name, faces, mat, thick, mirror, bevel, core, sharp, fine=1)
 
 
+def curve(ctrl):
+    """A dense polyline along the Catmull-Rom curve through ctrl, 40 steps from each point to the next."""
+    dense, _ = spline([p(c) if isinstance(c, str) else Vector(c) for c in ctrl], [0] * len(ctrl), 40)
+    return dense
+
+
+def resample(line, n):
+    """n + 1 points evenly spaced along a polyline."""
+    run = [0.0]
+    for a, b in zip(line, line[1:]):
+        run.append(run[-1] + (b - a).length)
+    out, k = [], 0
+    for i in range(n + 1):
+        s = run[-1] * i / n
+        while k < len(line) - 2 and run[k + 1] < s:
+            k += 1
+        out.append(line[k].lerp(line[k + 1], (s - run[k]) / max(run[k + 1] - run[k], 1e-9)))
+    return out
+
+
+def loft(name, rails, mat, n=24, across=8, bulge=(0.0, 0.0, 0.0), **keywords):
+    """A smooth panel stretched over rails that run the same way; returns its rows of points.
+
+    With two rails, bulge moves the middle of the panel out, fading to nothing at both ends."""
+    rows = []
+    for i, column in enumerate(zip(*(resample(rail, n) for rail in rails))):
+        column = list(column)
+        if len(column) == 2:
+            column.insert(1, column[0].lerp(column[1], 0.5) + Vector(bulge) * math.sin(math.pi * i / n))
+        rows.append(curve_points(column, across))
+    grid_surface(name, rows, mat, **keywords)
+    return rows
+
+
 # -------------------------------------------------------------------- wheels
 
 def tyre(name, hub, size, lip, m):
@@ -898,7 +940,6 @@ LEG = 0.076  # fork legs either side of the wheel
 
 def front_end(m):
     hub = FRONT_HUB
-    down = V(0, 0, -DROP)
     slid = DROP / math.cos(RAKE)  # how far the clamps come down the fork
     bar = V(0, 0, -DROP - BAR_DROP)  # where the handlebar has gone
     before = set(MODEL.objects)
@@ -935,7 +976,8 @@ def front_end(m):
     box("caliper", at, (0.050, 0.040, 0.092), m.engine, (0, math.radians(-62), 0), 0.012)
     box("caliper face", at + V(0, -0.022, 0), (0.030, 0.006, 0.060), m.alu, (0, math.radians(-62), 0), 0.004)
     tube("brake hose", [at + V(-0.02, -0.01, 0.035), fork(0.24, -LEG - 0.035, 0.03), fork(0.42 - slid, -0.07, 0.05),
-                        V(1.02, -0.13, 0.82) + bar, V(1.03, -0.20, 0.885) + bar], 0.0055, m.rubber, sides=8, smooth=8)
+                        V(1.02, -0.11, 0.86) + bar, V(1.03, -(0.20 - BAR_CUT), 0.885) + bar], 0.0055, m.rubber,
+         sides=8, smooth=8)
 
 
 def front_fender(m):
@@ -1033,21 +1075,21 @@ def nose(m):
          thick=0.002, bevel=0, uv=lambda q: (q.y * 9, q.z * 9))
     # chrome emblem on the insert and the Yamaha tuning forks above it
     n = V(0.62, 0.0, 0.785).normalized()
-    centre = V(1.266, 0.0, 0.757) + n * 0.004
+    centre = V(1.266, 0.0, 0.773) + n * 0.004
     up = V(-0.785, 0.0, 0.62)
     for dy, w in ((-0.017, 0.016), (0.017, 0.016), (0.0, 0.020)):
         plaque("emblem", centre + V(0, dy, 0), n, up, w, 0.016, 0.006, m.chrome, m.chrome)
         plaque("emblem window", centre + V(0, dy, 0) + n * 0.0012, n, up, w * 0.55, 0.008, 0.001, m.dark, m.dark)
-    logo = V(1.183, 0.0, 0.788)
+    logo = V(1.180, 0.0, 0.806)
     n = V(0.72, 0.0, 0.69).normalized()
     lathe("logo boss", logo, n, [(0.0005, 0.010), (0.017, 0.010), (0.019, 0.007), (0.019, 0.0)], m.engine, seg=32)
     lathe("logo ring", logo + n * 0.0105, n, [(0.0125, 0.0), (0.0155, 0.001), (0.0165, 0.0)], m.gold, seg=32)
     up = V(-n.z, 0.0, n.x)
     right = V(0, 1, 0)
-    for k in range(3):
-        a = math.pi / 2 + k * 2 * math.pi / 3
+    for k in range(3):  # three tuning forks crossed in the middle
+        a = math.pi / 2 + k * math.pi / 3
         d = right * math.cos(a) + up * math.sin(a)
-        cyl("tuning fork", logo + n * 0.0112, logo + n * 0.0112 + d * 0.0125, 0.0016, m.gold, sides=6)
+        cyl("tuning fork", logo + n * 0.0112 - d * 0.0132, logo + n * 0.0112 + d * 0.0132, 0.0015, m.gold, sides=6)
 
 
 def inner_cowl(m):
@@ -1058,46 +1100,72 @@ def inner_cowl(m):
                          ["cowl_mid", under[1], "cowl_rear"], ["hl_rlow", "hl_low", under[0]],
                          ["hl_low", "wing_front", under[0]]], m.matte, curves=[EDGE_LENS])
     skin("cowl top", [["ins_c3", "cowl_ftop", "cowl_rtop", "cowl_rear", (1.010, 0.0, 0.785)]], m.black)
-    back = [[(1.010, 0.0, 0.785), (0.990, 0.0, 0.610), (1.022, 0.0, 0.420), (1.060, 0.0, 0.215)],
-            ["cowl_rear", (1.035, 0.185, 0.585), (1.040, 0.196, 0.405), (1.060, 0.198, 0.195)]]
+    back = [[(1.010, 0.0, 0.785), (1.045, 0.0, 0.655), (1.082, 0.0, 0.540), (1.085, 0.0, 0.215)],
+            ["cowl_rear", (1.070, 0.188, 0.620), (1.080, 0.196, 0.405), (1.080, 0.198, 0.195)]]
     faces = [[back[0][i], back[1][i], back[1][i + 1], back[0][i + 1]] for i in range(3)]
-    faces.append(["cowl_rear", (1.110, 0.188, 0.570), (1.035, 0.185, 0.585)])
-    faces.append([(1.035, 0.185, 0.585), (1.110, 0.188, 0.570), "wing_peak", (1.040, 0.196, 0.405)])
-    skin("leg shield", faces, m.matte, core=(1.3, 0.0, 0.5), sharp=60, crown=0.006)
+    faces.append(["cowl_rear", (1.110, 0.188, 0.570), (1.070, 0.188, 0.620)])
+    faces.append([(1.070, 0.188, 0.620), (1.110, 0.188, 0.570), "wing_peak", (1.080, 0.196, 0.405)])
+    shield = surface_of([skin("leg shield", faces, m.matte, core=(1.3, 0.0, 0.5), sharp=60, crown=0.006)])
+
+    def on_shield(y, z, proud=0.002):
+        """The point just behind the leg shield's face at (y, z)."""
+        hit = shield.ray_cast(V(0.6, y, z), V(1, 0, 0))[0]
+        return V(hit.x - proud, y, z)
+
     # glove box lid, key slot and the little blue badge
-    skin("glove lid", [[(0.999, 0.050, 0.690), (1.021, 0.145, 0.690), (1.029, 0.140, 0.600), (0.999, 0.055, 0.592)]],
-         m.black, thick=0.006, core=(1.3, 0, 0.6))
-    lathe("key barrel", V(0.999, -0.085, 0.748), (-1, 0, 0.3),
+    skin("glove lid", [[on_shield(y, z, 0.004) for y, z in ((0.050, 0.690), (0.145, 0.690), (0.140, 0.600),
+                                                             (0.055, 0.592))]],
+         m.black, thick=0.006, mirror=False, core=(1.3, 0, 0.6))
+    key = on_shield(-0.085, 0.748, 0.010)
+    lathe("key barrel", key, (-1, 0, 0.3),
           [(0.0005, 0.016), (0.014, 0.016), (0.018, 0.010), (0.018, 0.0)], m.chrome, seg=28)
-    box("key slot", V(0.9825, -0.085, 0.753), (0.002, 0.004, 0.016), m.dark, bevel=0)
-    box("connect badge", V(0.997, 0.112, 0.742), (0.004, 0.048, 0.014), m.blue, (0, math.radians(-12), 0), 0.0015)
+    box("key slot", key + V(-0.0165, 0.0, 0.005), (0.002, 0.004, 0.016), m.dark, bevel=0)
+    box("connect badge", on_shield(0.112, 0.742), (0.004, 0.048, 0.014), m.blue, (0, math.radians(-12), 0), 0.0015)
 
 
 def side_wings(m):
-    skin("wing", [["wing_front", "wing_ftop", "crease_a"], ["wing_ftop", "wing_peak", "vent_top", "crease_b", "crease_a"],
-                  ["wing_front", "crease_a", "lamp_front", "well_a"], ["crease_a", "crease_b", "lamp_rear", "lamp_front"],
-                  ["crease_b", "vent_top", "vent_mid", "crease_c"], ["crease_b", "crease_c", "well_b", "lamp_rear"],
-                  ["crease_c", "vent_mid", "wing_rear", "wing_heel"], ["crease_c", "wing_heel", "well_c", "well_b"],
-                  ["well_c", "wing_heel", "wing_toe"]], m.teal, thick=0.007, core=(1.1, 0.0, 0.42), sharp=80,
-         curves=[EDGE_WING_TOP, EDGE_WING_RIDGE], crown=0.006,
-         creases=[("wing_front", "crease_a"), ("crease_a", "crease_b"), ("crease_b", "vent_top"),
-                  ("crease_b", "crease_c"), ("crease_c", "wing_heel")])
+    ridge = ("wing_front", "crease_a", "crease_b", "crease_c", "wing_heel", "wing_toe")
+    outer = curve(ridge)
+    arch = curve(["wing_front", "well_a", (1.226, 0.166, 0.420), "well_b", "well_c", "wing_toe"])
+    loft("wing top", [curve(EDGE_WING_TOP), outer[:81]], m.teal, bulge=(0.0, 0.007, 0.003), thick=0.007, mirror=True,
+         bevel=0.0016, core=(1.1, 0.0, 0.42), sharp=80)
+    face = loft("wing face", [outer, curve(["wing_front", (1.335, 0.222, 0.490), (1.232, 0.234, 0.420),
+                                            (1.150, 0.222, 0.325), (1.096, 0.210, 0.215), "wing_toe"]), arch],
+                m.teal, n=40, across=10, thick=0.007, mirror=True, bevel=0.0016, core=(1.1, 0.0, 0.42), sharp=80)
+    skin("wing side", [["wing_peak", "vent_top", "crease_b"], ["crease_b", "vent_top", "vent_mid", "crease_c"],
+                       ["crease_c", "vent_mid", "wing_rear", "wing_heel"]], m.teal, thick=0.007,
+         core=(1.1, 0.0, 0.42), sharp=80, curves=[ridge], crown=0.004, creases=[("crease_c", "wing_heel")])
     slot_top, slot_mid = (1.132, 0.238, 0.548), (1.030, 0.240, 0.412)
     skin("wing blade", [[slot_top, "blade_top", "blade_rear", slot_mid],
                         [slot_mid, "blade_rear", "blade_low", "wing_rear"]], m.teal, thick=0.007, core=(1.1, 0.0, 0.42),
          sharp=50, crown=0.003)
     skin("wing vent", [["vent_top", slot_top, slot_mid, "vent_mid"], ["vent_mid", slot_mid, "wing_rear"],
                        ["vent_top", "wing_peak", "blade_top", slot_top]], m.lining, core=(1.1, 0.0, 0.42), bevel=0)
-    # the front indicator lens in the wheel well
-    lamp_low = [(1.192, 0.212, 0.398), (1.250, 0.196, 0.403)]
-    skin("indicator", [["lamp_front", "lamp_rear", lamp_low[0], lamp_low[1]], ["well_a", "lamp_front", lamp_low[1]]],
-         m.smoke, thick=0.008, core=(1.1, 0.0, 0.5))
+    # the front indicator lens, laid on the face of the wing with its corners rounded off
+    columns = [i for i, row in enumerate(face) if 0.392 <= row[5].z <= 0.468]
+    middle, half = (columns[0] + columns[-1]) / 2, (columns[-1] - columns[0]) / 2 + 0.5
+
+    def on_face(i, k):
+        """A point of the wing's face between its rows, a little proud of it."""
+        a, b = int(i), int(k)
+        u, v = i - a, k - b
+        q = face[a][b].lerp(face[a + 1][b], u).lerp(face[a][b + 1].lerp(face[a + 1][b + 1], u), v)
+        normal = (face[a + 1][b] - face[a][b]).cross(face[a][b + 1] - face[a][b]).normalized()
+        return q + normal * (0.0028 if normal.dot(q - V(1.1, 0.0, 0.42)) > 0 else -0.0028)
+
+    lens = []
+    for step in range(13):
+        t = 0.97 * (step / 6 - 1)
+        reach = 2.6 * (1 - t ** 4) ** 0.25  # half the height of the lens here, in rows of the face
+        lens.append([on_face(middle + t * half, 5.5 + reach * (j / 3 - 1)) for j in range(7)])
+    grid_surface("indicator", lens, m.smoke, thick=0.006, mirror=True, bevel=0.0016, core=(1.1, 0.0, 0.42), sharp=60)
     # wheel well lining and the radiator grille behind the wheel
-    edge = ["well_a", lamp_low[1], lamp_low[0], "well_b", "well_c", "wing_toe"]
+    edge = [arch[k] for k in (40, 80, 120, 160, 180, 200)]
     inner = [(1.285, 0.085, 0.500), (1.200, 0.092, 0.455), (1.120, 0.095, 0.395), (1.070, 0.095, 0.325),
              (1.055, 0.100, 0.220), (1.078, 0.110, 0.095)]
     faces = [[edge[i], inner[i], inner[i + 1], edge[i + 1]] for i in range(5)]
     skin("well lining", faces, m.lining, core=(1.6, 0.4, 0.3), bevel=0, fine=1)
+
     def behind_tyre(x, z):
         """As far forward as the middle of the panel may come at this height (z before the drop)."""
         room, height = FRONT_TYRE[0] + 0.022, z - DROP - FRONT_HUB.z
@@ -1113,18 +1181,36 @@ def side_wings(m):
 
 
 def floor_and_belly(m):
-    skin("floor mat", [["mat_front", "mat_rear", (0.560, 0.125, 0.300), (0.995, 0.122, 0.162)]], m.rubber,
-         core=(0.8, 0.0, -0.5), thick=0.008)
+    board = curve(["mat_rear", (0.646, 0.203, 0.243), (0.743, 0.203, 0.206), (0.860, 0.198, 0.171), "mat_front"])
+    inside = curve([(0.560, 0.125, 0.288), (0.660, 0.124, 0.245), (0.760, 0.123, 0.208), (0.870, 0.122, 0.174),
+                    (0.995, 0.122, 0.145)])
+    mat = loft("floor mat", [board, inside], m.rubber, across=2, thick=0.008, mirror=True, core=(0.8, 0.0, -0.5))
     for i in range(9):
-        t = 0.08 + i * 0.1
-        a = p("mat_front").lerp(p("mat_rear"), t)
-        b = V(0.995, 0.122, 0.162).lerp(V(0.560, 0.125, 0.300), t)
+        a, _, b = mat[2 + i * 2 + i // 2]
         for s in (1, -1):
-            beam("mat rib", V(a.x, s * (a.y - 0.012), a.z + 0.003), V(b.x, s * (b.y + 0.012), b.z + 0.003), 0.010, 0.004,
-                 m.matte, 0.0015)
-    skin("floor side", [["wing_toe", "wing_heel", "mat_front", "belly_front"],
-                        ["belly_front", "mat_front", "mat_rear", (0.600, 0.175, 0.200), "belly_rear"]], m.matte,
-         core=(0.8, 0.0, 0.25))
+            beam("mat rib", V(a.x, s * (a.y - 0.012), a.z + 0.003), V(b.x, s * (b.y + 0.012), b.z + 0.003), 0.010,
+                 0.004, m.matte, 0.0015)
+    # the lower cowl: a lip that runs under the boards and a rounded shell below it
+    edge = board + curve(["mat_front", "wing_heel"])[1:]
+    lip = curve([(0.550, 0.213, 0.277), (0.646, 0.225, 0.235), (0.743, 0.229, 0.198), (0.860, 0.227, 0.164),
+                 (0.970, 0.223, 0.138), "wing_heel"])
+    bottom = curve([(0.572, 0.162, 0.188), (0.645, 0.172, 0.106), (0.750, 0.182, 0.079), (0.870, 0.184, 0.076),
+                    (0.990, 0.176, 0.078), "wing_toe"])
+    belt = curve([(0.556, 0.200, 0.232), (0.645, 0.224, 0.168), (0.746, 0.232, 0.134), (0.866, 0.232, 0.112),
+                  (0.982, 0.222, 0.102), (1.084, 0.182, 0.106)])
+    loft("lip", [edge, lip], m.black, across=3, thick=0.006, mirror=True, core=(0.8, 0.0, 0.1), sharp=60)
+    shell = loft("belly side", [lip, belt, bottom], m.black, n=36, across=8, thick=0.006, mirror=True, bevel=0.0016,
+                 core=(0.8, 0.0, 0.3), sharp=60)
+    loft("belly", [bottom, [V(q.x, 0.0, q.z) for q in bottom]], m.matte, across=2, thick=0.006, mirror=True,
+         core=(0.8, 0.0, 0.3))
+    a, b = edge[0], bottom[0]
+    skin("belly back", [[a, lip[0], belt[0], b, (b.x, 0.0, b.z), (a.x, 0.0, a.z)]], m.matte, core=(0.8, 0.0, 0.3))
+    # the cooling slot low at the front
+    for s in (1, -1):
+        for k, short in ((5, 0), (6, 2)):
+            a, b = shell[25 + short][k], shell[33][k]
+            beam("belly vent", V(a.x, s * (a.y + 0.002), a.z), V(b.x, s * (b.y + 0.002), b.z), 0.006, 0.006, m.dark,
+                 0.001)
     # closes the slot between the wing's rear edge and the side cover
     skin("wing filler", [[(1.012, 0.206, 0.425), (0.958, 0.192, 0.215), (0.980, 0.184, 0.135), (1.050, 0.204, 0.142),
                           (1.012, 0.232, 0.390)]], m.matte, core=(0.8, 0.0, 0.25))
@@ -1134,24 +1220,26 @@ def floor_and_belly(m):
                    [(0.600, 0.175, 0.200), "mat_rear", (0.530, 0.0, 0.285), (0.580, 0.0, 0.170)]], m.matte,
          core=(0.8, 0.0, 0.3))
     # the centre tunnel between the floor boards, with the fuel lid on top
-    top = [(1.020, 0.0, 0.560), (0.920, 0.0, 0.562), (0.830, 0.0, 0.540), (0.740, 0.0, 0.505)]
-    edge = [(1.030, 0.135, 0.525), (0.910, 0.128, 0.530), (0.830, 0.110, 0.515), (0.720, 0.130, 0.475)]
-    foot = [(1.000, 0.135, 0.170), (0.860, 0.135, 0.205), (0.720, 0.140, 0.245), (0.560, 0.130, 0.300)]
+    top = [(1.078, 0.0, 0.548), (0.920, 0.0, 0.562), (0.830, 0.0, 0.540), (0.740, 0.0, 0.505)]
+    edge = [(1.080, 0.135, 0.515), (0.910, 0.128, 0.530), (0.830, 0.110, 0.515), (0.720, 0.130, 0.475)]
+    foot = [(1.060, 0.135, 0.150), (0.860, 0.135, 0.180), (0.720, 0.140, 0.226), (0.560, 0.130, 0.286)]
     faces = []
     for i in range(3):
         faces += [[top[i], edge[i], edge[i + 1], top[i + 1]], [edge[i], foot[i], foot[i + 1], edge[i + 1]]]
     skin("tunnel", faces, m.matte, core=(0.85, 0.0, 0.3))
-    skin("fuel lid", [[(0.995, 0.0, 0.566), (0.990, 0.078, 0.556), (0.870, 0.075, 0.557), (0.850, 0.0, 0.552)]], m.black,
-         thick=0.008, core=(0.9, 0.0, 0.2))
+    skin("fuel lid", [[(0.995, 0.0, 0.566), (0.990, 0.078, 0.556), (0.870, 0.075, 0.557), (0.850, 0.0, 0.552)]],
+         m.matte, thick=0.008, core=(0.9, 0.0, 0.2))
 
 
 def side_body(m):
     """The black side covers under the seat and the tail."""
     a1, a2, mid = (1.012, 0.222, 0.418), "wing_peak", (0.745, 0.190, 0.418)
     s1, s2 = (0.832, 0.100, 0.528), (0.605, 0.160, 0.522)
+    e1, e2, e3, e4 = (0.556, 0.207, 0.322), (0.660, 0.209, 0.346), (0.757, 0.209, 0.334), (0.866, 0.209, 0.290)
     skin("side cover", [[a2, s1, mid, a1], ["wing_peak", "vent_top", s1], [s1, s2, "peg_top", mid],
-                        [s2, "teal_front", "peg_top"], [a1, mid, "peg_low", "mat_rear", (0.970, 0.205, 0.215)],
-                        [mid, "peg_top", "peg_low"]], m.black, core=(0.7, 0.0, 0.35), sharp=75, crown=0.006)
+                        [s2, "teal_front", "peg_top"], [a1, mid, e3, e4], [a1, e4, (0.970, 0.205, 0.222)],
+                        [mid, "peg_low", e2, e3], ["peg_low", "mat_rear", e1, e2], [mid, "peg_top", "peg_low"]],
+         m.black, core=(0.7, 0.0, 0.35), sharp=75, crown=0.004)
     u1, u2, u3 = (0.255, 0.158, 0.512), (0.030, 0.108, 0.640), (-0.072, 0.062, 0.726)
     skin("tail cover", [["teal_front", "teal_low", u1, "peg_top"], ["teal_low", (0.070, 0.122, 0.708), u2, u1],
                         [(0.070, 0.122, 0.708), (-0.084, 0.070, 0.778), u3, u2]], m.black, core=(0.2, 0.0, 0.4),
@@ -1159,7 +1247,7 @@ def side_body(m):
     # the glossy spear and the raised diagonal cover
     skin("side spear", [[(0.905, 0.228, 0.437), (0.620, 0.214, 0.478), (0.500, 0.200, 0.520), (0.700, 0.215, 0.430)]],
          m.black, thick=0.008, core=(0.7, 0.0, 0.4))
-    skin("frame cover", [[(0.700, 0.228, 0.318), (0.460, 0.233, 0.452), (0.205, 0.180, 0.585), (0.270, 0.170, 0.520),
+    skin("frame cover", [[(0.692, 0.226, 0.352), (0.460, 0.233, 0.452), (0.205, 0.180, 0.585), (0.270, 0.170, 0.520),
                           (0.520, 0.210, 0.375)]], m.matte, thick=0.014, core=(0.5, 0.0, 0.3))
     for s in (1, -1):
         cyl("cover screw", V(0.285, s * 0.160, 0.590), V(0.285, s * 0.168, 0.590), 0.008, m.alu, sides=10)
@@ -1215,10 +1303,10 @@ def seat(m):
     for row, s in ((2, -1), (8, 1)):  # stitching along both creases
         tube("seat stitch", [q + V(0, s * 0.001, 0.0012) for q in rows[row]], 0.0014, m.stitch, sides=6)
     # the seam across the front of the saddle
-    _, zc, w, zs, wb, zb = lerp_station(0.765)
-    tube("seat seam", [V(0.765, -wb - 0.006, (zs + zb) / 2), V(0.765, -w, zs + 0.0015), V(0.765, -w * 0.45, zc + 0.0005),
-                       V(0.765, 0, zc + 0.0015), V(0.765, w * 0.45, zc + 0.0005), V(0.765, w, zs + 0.0015),
-                       V(0.765, wb + 0.006, (zs + zb) / 2)], 0.0016, m.stitch, sides=6)
+    _, zc, w, zs, wb, zb = lerp_station(0.730)
+    seam = ((-wb - 0.006, (zs + zb) / 2), (-w, zs + 0.0015), (-w * 0.45, zc + 0.0005), (0.0, zc + 0.0015),
+            (w * 0.45, zc + 0.0005), (w, zs + 0.0015), (wb + 0.006, (zs + zb) / 2))
+    tube("seat seam", [V(0.730, y, z) for y, z in seam], 0.0016, m.stitch, sides=6)
 
 
 def tail(m):
@@ -1226,53 +1314,57 @@ def tail(m):
     skin("tail side", [["teal_front", "teal_kink", "teal_low"], ["teal_low", "teal_kink", upper, lower],
                        [lower, upper, "teal_tip", (-0.090, 0.072, 0.784)]], m.teal, thick=0.008, core=(0.2, 0.0, 0.55),
          sharp=75, crown=0.006, curves=[EDGE_TAIL_TOP, EDGE_TAIL_LOW])
-    tip_c, low_c = (-0.102, 0.0, 0.806), (-0.096, 0.0, 0.750)
-    skin("tail light", [[tip_c, (-0.084, 0.044, 0.808), (-0.094, 0.066, 0.782), (-0.106, 0.0, 0.780)],
-                        [(-0.106, 0.0, 0.780), (-0.094, 0.066, 0.782), (-0.072, 0.052, 0.752), low_c]], m.red,
-         thick=0.008, core=(0.1, 0.0, 0.77))
-    skin("tail top", [["teal_tip", tip_c, (-0.084, 0.044, 0.808)], [(0.050, 0.0, 0.822), (0.085, 0.052, 0.806),
-                                                                   "teal_tip", tip_c]], m.black, core=(0.0, 0.0, 0.6))
-    skin("tail closing", [["teal_tip", (-0.090, 0.072, 0.784), (-0.094, 0.066, 0.782), (-0.084, 0.044, 0.808)],
-                          [(-0.090, 0.072, 0.784), (-0.072, 0.062, 0.728), (-0.072, 0.052, 0.752),
-                           (-0.094, 0.066, 0.782)],
-                          [(-0.072, 0.052, 0.752), (-0.072, 0.062, 0.728), (-0.084, 0.0, 0.720), low_c]], m.black,
+    tip_c, mid_c, low_c = (-0.099, 0.0, 0.800), (-0.107, 0.0, 0.782), (-0.095, 0.0, 0.762)
+    top_s, out_s, low_s = (-0.084, 0.040, 0.802), (-0.094, 0.057, 0.783), (-0.085, 0.046, 0.764)
+    skin("tail light", [[tip_c, top_s, out_s, mid_c], [mid_c, out_s, low_s, low_c]], m.red, thick=0.008,
+         core=(0.1, 0.0, 0.78))
+    skin("tail top", [["teal_tip", tip_c, top_s], [(0.050, 0.0, 0.802), (0.085, 0.052, 0.791), "teal_tip", tip_c]],
+         m.black, core=(0.0, 0.0, 0.6))
+    skin("tail closing", [["teal_tip", (-0.090, 0.072, 0.784), out_s, top_s],
+                          [(-0.090, 0.072, 0.784), (-0.072, 0.062, 0.728), low_s, out_s],
+                          [low_s, (-0.072, 0.062, 0.728), (-0.084, 0.0, 0.720), low_c]], m.black,
          core=(0.1, 0.0, 0.75))
 
 
 def handlebar(m):
     down = V(0, 0, -DROP - BAR_DROP)  # the caller lowers these parts, so points on the fork are given unlowered
-    rear_low, rim_top, scr_top = "rim_low", "rim_top", "scr_top"
+    # the further the bar comes down, the shallower its cover, so the underside sits on the nose and not in it
+    lift = max(0.0, BAR_DROP - 0.040)
+    rear_low, vis_low = p("rim_low") + V(0, 0, 0.6 * lift), p("visor_low") + V(0, 0, lift)
+    rim_top, scr_top = "rim_top", "scr_top"
     top_c, scr_c = (1.022, 0.0, 0.958), (1.000, 0.0, 0.950)
     sc_low, sc_side = (0.944, 0.0, 0.860), (0.982, 0.088, 0.920)
     bezel_side, glass_low, glass_top = (0.958, 0.098, 0.868), (0.951, 0.048, 0.872), (0.998, 0.066, 0.944)
-    frame = [["rim_low", bezel_side, sc_side, glass_low, sc_low], [bezel_side, "rim_top", sc_side],
+    frame = [[rear_low, bezel_side, sc_side, glass_low, sc_low], [bezel_side, "rim_top", sc_side],
              ["rim_top", "scr_top", glass_top, sc_side], ["scr_top", top_c, scr_c, glass_top]]
     skin("screen frame", frame, m.teal, thick=0.006, core=(1.1, 0.0, 0.84), sharp=75, crown=0.003,
-         curves=[("rim_low", bezel_side, "rim_top"), (sc_low, glass_low, sc_side, glass_top, scr_c)])
+         curves=[(rear_low, bezel_side, "rim_top"), (sc_low, glass_low, sc_side, glass_top, scr_c)])
     skin("instrument", [[sc_low, glass_low, sc_side, glass_top, scr_c]], m.gauge, thick=0.004,
          core=(1.1, 0.0, 0.84), sharp=75, curves=[(sc_low, glass_low, sc_side, glass_top, scr_c)])
     front_side, front_top = (1.082, 0.140, 0.928), (1.100, 0.0, 0.948)
-    side_low, front_mid = (1.000, 0.140, 0.862), (1.132, 0.110, 0.876)
-    under = (1.020, 0.0, 0.822)
+    side_low, front_mid = (1.000, 0.140, 0.862 - 0.25 * lift), (1.132, 0.110, 0.876)
+    under = (1.020, 0.0, 0.822 + lift)
     skin("bar cover", [[rear_low, rim_top, side_low], [side_low, rim_top, front_side, front_mid],
                        [rim_top, scr_top, top_c, front_top, front_side], [front_mid, front_side, front_top,
-                                                                          "visor_low"],
-                       [rear_low, side_low, under], [side_low, front_mid, "visor_low", under]], m.black,
+                                                                          vis_low],
+                       [rear_low, side_low, under], [side_low, front_mid, vis_low, under]], m.black,
          core=(1.04, 0.0, 0.88), sharp=60, crown=0.002)
-    v_top_c, v_mid, v_mid_c = (1.022, 0.0, 0.996), (1.108, 0.074, 0.940), (1.136, 0.0, 0.950)
-    skin("visor", [[v_top_c, "visor_top", v_mid, v_mid_c], [v_mid_c, v_mid, (1.204, 0.0, 0.852)],
-                   ["visor_top", (1.040, 0.104, 0.945), v_mid]], m.visor, thick=0.004, core=(1.0, 0.0, 0.86),
+    v_top_c, v_mid, v_mid_c = (1.012, 0.0, 1.014), (1.096, 0.088, 0.934), (1.128, 0.0, 0.958)
+    v_top, v_shoulder = (1.002, 0.066, 1.008), (1.040, 0.108, 0.972)
+    skin("visor", [[v_top_c, v_top, v_shoulder, v_mid_c], [v_mid_c, v_shoulder, v_mid],
+                   [v_mid_c, v_mid, (1.204, 0.0, 0.850 + lift)]], m.visor, thick=0.004, core=(1.0, 0.0, 0.86),
          sharp=50, fine=8, crown=0.0015)
     for s in (1, -1):
-        skin("winglet", [[(1.104, s * 0.085, 0.931), (1.098, s * 0.108, 0.924), (1.190, s * 0.026, 0.852),
-                          (1.186, s * 0.015, 0.862)]], m.alu, thick=0.004, mirror=False, core=(1.0, 0.0, 0.84))
+        skin("winglet", [[(1.104, s * 0.085, 0.931), (1.098, s * 0.108, 0.924),
+                          (1.190, s * 0.026, 0.852 + 0.8 * lift), (1.186, s * 0.015, 0.862 + 0.8 * lift)]], m.alu,
+             thick=0.004, mirror=False, core=(1.0, 0.0, 0.84))
         for t in (0.3, 0.62):
-            q = V(1.102, s * 0.097, 0.929).lerp(V(1.188, s * 0.021, 0.857), t)
+            q = V(1.102, s * 0.097, 0.929).lerp(V(1.188, s * 0.021, 0.857 + 0.8 * lift), t)
             cyl("visor screw", q, q + V(0.005, s * 0.001, 0.004), 0.0055, m.frame, sides=10)
-        stem, clamp = V(1.035, s * 0.040, 0.868), V(0.988, s * 0.232, 0.876)
+        stem, clamp = V(1.035, s * 0.040, 0.868), V(0.988, s * (0.232 - BAR_CUT), 0.876)
         tube("handlebar", [V(1.035, 0, 0.862), stem, clamp], 0.0135, m.frame)
-        end = V(0.968, s * 0.355, 0.873)
-        start = V(0.982, s * 0.252, 0.875)
+        end = V(0.968, s * (0.355 - BAR_CUT), 0.873)
+        start = V(0.982, s * (0.252 - BAR_CUT), 0.875)
         cyl("grip", start, end, 0.019, m.rubber)
         for k in range(1, 9):
             q = start.lerp(end, k / 9)
@@ -1280,15 +1372,18 @@ def handlebar(m):
             cyl("grip rib", q - d * 0.003, q + d * 0.003, 0.0204, m.rubber)
         cyl("grip flange", start - (end - start).normalized() * 0.006, start, 0.023, m.frame)
         cyl("bar end", end, end + (end - start).normalized() * 0.014, 0.016, m.frame)
-        box("switchgear", V(0.990, s * 0.224, 0.878), (0.052, 0.048, 0.050), m.matte, (0, 0, s * math.radians(8)), 0.012)
-        box("switch", V(0.962, s * 0.226, 0.890), (0.008, 0.020, 0.010), m.frame, bevel=0.002)
-        box("master cylinder", V(1.022, s * 0.200, 0.890), (0.034, 0.060, 0.030), m.engine, bevel=0.009)
-        cyl("reservoir cap", V(1.022, s * 0.196, 0.905), V(1.022, s * 0.196, 0.913), 0.017, m.frame)
-        pivot = V(1.026, s * 0.224, 0.872)
+        box("switchgear", V(0.990, s * (0.224 - BAR_CUT), 0.878), (0.052, 0.048, 0.050), m.matte,
+            (0, 0, s * math.radians(8)), 0.012)
+        box("switch", V(0.962, s * (0.226 - BAR_CUT), 0.890), (0.008, 0.020, 0.010), m.frame, bevel=0.002)
+        box("master cylinder", V(1.022, s * (0.200 - BAR_CUT), 0.890), (0.034, 0.060, 0.030), m.engine, bevel=0.009)
+        cyl("reservoir cap", V(1.022, s * (0.196 - BAR_CUT), 0.905), V(1.022, s * (0.196 - BAR_CUT), 0.913), 0.017,
+            m.frame)
+        pivot = V(1.026, s * (0.224 - BAR_CUT), 0.872)
         box("lever clamp", pivot, (0.026, 0.026, 0.022), m.alu, bevel=0.005)
-        tube("lever", [pivot, V(1.052, s * 0.258, 0.866), V(1.048, s * 0.310, 0.856), V(1.036, s * 0.356, 0.848)],
-             [0.0085, 0.0070, 0.0058, 0.0055], m.chrome, sides=10, smooth=8)
-        ellipsoid("lever ball", V(1.035, s * 0.361, 0.847), (0.0085, 0.0085, 0.0085), m.chrome)
+        blade = [V(x, s * (y - BAR_CUT), z) for x, y, z in ((1.052, 0.258, 0.866), (1.048, 0.310, 0.856),
+                                                            (1.036, 0.356, 0.848))]
+        tube("lever", [pivot] + blade, [0.0085, 0.0070, 0.0058, 0.0055], m.chrome, sides=10, smooth=8)
+        ellipsoid("lever ball", V(1.035, s * (0.361 - BAR_CUT), 0.847), (0.0085, 0.0085, 0.0085), m.chrome)
     # the column meets the fork axis where it now is, after the drop
     low = fork(0.50 + down.z / math.cos(RAKE), 0) - down
     cyl("steering column", low, V(1.040, 0, 0.855), 0.024, m.matte)
@@ -1326,6 +1421,7 @@ def clip_line(point, along, outline):
 
 def radiator(m):
     """The radiator on the right of the engine behind a machined ("billet") guard with slanting bars."""
+    before = set(MODEL.objects)
     inner = inset(RADIATOR, 0.83)
     plate("radiator", inset(RADIATOR, 0.96), [], -0.102, 0.042, m.engine, 0.006)
     face = inner[::-1]  # anticlockwise seen from the right
@@ -1348,8 +1444,10 @@ def radiator(m):
         bolt((x, -0.147, z), (0, -1, 0), 0.0068, m.chrome, m, 0.020 if x < 0.4 else 0.009)
     cyl("radiator cap", V(0.428, -0.108, 0.405), V(0.428, -0.108, 0.430), 0.018, m.billet)
     cyl("radiator cap top", V(0.428, -0.108, 0.430), V(0.428, -0.108, 0.437), 0.013, m.frame)
-    tube("coolant hose", [V(0.680, -0.075, 0.300), V(0.628, -0.102, 0.362), V(0.562, -0.106, 0.396),
-                          V(0.515, -0.104, 0.386)], 0.014, m.rubber, smooth=8)
+    for ob in added_since(before):  # all of it sits back against the case
+        ob.location += V(-0.095, 0.0, -0.015)
+    tube("coolant hose", [V(0.680, -0.075, 0.300), V(0.592, -0.100, 0.352), V(0.492, -0.106, 0.384),
+                          V(0.418, -0.104, 0.372)], 0.014, m.rubber, smooth=8)
 
 
 def right_arm(m):
@@ -1360,6 +1458,10 @@ def right_arm(m):
     holes = [slot(0.064 + i * 0.043, 0.221, 0.022, 0.048, 0.014) for i in range(6)]
     holes += [circle(-0.031, 0.297, 0.010), circle(0.024, 0.286, 0.012)]
     plate("right arm", outline, holes, -0.111, 0.022, m.billet, 0.003)
+    brace = [(0.128, 0.283), (0.130, 0.356), (0.150, 0.362), (0.255, 0.346), (0.290, 0.320), (0.300, 0.283)]
+    windows = [[(0.140, 0.291), (0.168, 0.291), (0.140, 0.344)], [(0.153, 0.348), (0.179, 0.299), (0.207, 0.340)],
+               [(0.192, 0.291), (0.246, 0.291), (0.219, 0.334)], [(0.233, 0.336), (0.259, 0.297), (0.274, 0.318)]]
+    plate("right arm brace", brace, windows, -0.114, 0.012, m.billet, 0.002)
     for a, b in (((0.058, 0.2115), (0.336, 0.209)), ((0.150, 0.280), (0.330, 0.2755))):  # raised ribs
         beam("right arm rib", V(a[0], -0.123, a[1]), V(b[0], -0.123, b[1]), 0.006, 0.008, m.billet, 0.002)
     for x, z, out, r in ((0.352, 0.262, 0.122, 0.0095), (0.352, 0.226, 0.122, 0.0095), (-0.016, 0.312, 0.140, 0.011)):
@@ -1473,8 +1575,8 @@ def exhaust(m):
     with the maker's plate, a hanger and a burnt titanium end cone."""
     radius = 0.0215
     hot = [V(0.662, -0.040, 0.214), V(0.652, -0.064, 0.162), V(0.606, -0.094, 0.132), V(0.515, -0.119, 0.125)]
-    cool = [hot[-1], V(0.420, -0.135, 0.133), V(0.346, -0.150, 0.167), V(0.306, -0.161, 0.224),
-            V(0.268, -0.171, 0.261)]
+    cool = [hot[-1], V(0.395, -0.136, 0.129), V(0.300, -0.150, 0.143), V(0.243, -0.160, 0.172),
+            V(0.205, -0.170, 0.217)]
     tube("header", hot, radius, m.heat, sides=16, smooth=10)
     tube("header", cool, radius, m.stainless, sides=16, smooth=10)
     box("exhaust flange", V(0.665, -0.040, 0.219), (0.014, 0.070, 0.044), m.stainless, (0, math.radians(-10), 0), 0.006)
@@ -1485,7 +1587,7 @@ def exhaust(m):
         lathe("weld", path_[at] - tangent * 0.004, tangent,
               [(radius, 0.0), (radius + 0.0014, 0.002), (radius + 0.0014, 0.006), (radius, 0.008)], m.weld, seg=32)
 
-    start, end = V(0.232, -0.180, 0.281), V(-0.028, -0.210, 0.399)
+    start, end = V(0.160, -0.181, 0.255), V(-0.048, -0.197, 0.355)
     axis = (end - start).normalized()
     length = (end - start).length
     up = (V(0, 0, 1) - axis * axis.z).normalized()
@@ -1507,10 +1609,11 @@ def exhaust(m):
 
     # the springs that hold the slip joint together
     for side in (up, out):
-        a, b = V(0.316, -0.158, 0.213) + side * 0.029, start + axis * 0.020 + side * 0.047
+        anchor = V(0.245, -0.160, 0.171)
+        a, b = anchor + side * 0.029, start + axis * 0.020 + side * 0.047
         spring("exhaust spring", a, b, 0.0062, 0.0016, 11, m.chrome)
         tube("spring sleeve", [a.lerp(b, 0.34), a.lerp(b, 0.66)], 0.0092, m.rubber, sides=12)
-        for hook, foot in ((a, V(0.316, -0.158, 0.213) + side * 0.020), (b, start + axis * 0.020 + side * 0.038)):
+        for hook, foot in ((a, anchor + side * 0.020), (b, start + axis * 0.020 + side * 0.038)):
             cyl("spring hook", foot, hook, 0.003, m.stainless, sides=8)
 
     # hanger: a flat tab from the silencer to the lug on the arm
@@ -1545,7 +1648,7 @@ def rear_end(m):
     right_arm(m)
     swung(before)
     for s in (1, -1):
-        top, low = V(0.082, s * 0.124, 0.558) + down, swing() @ V(-0.016, s * 0.122, 0.312)
+        top, low = V(0.082, s * 0.108, 0.558) + down, swing() @ V(-0.016, s * 0.108, 0.312)
         d = (low - top).normalized()
         cyl("shock eye", top + V(0, -0.02, 0), top + V(0, 0.02, 0), 0.018, m.frame)
         cyl("shock collar", top, top + d * 0.050, 0.026, m.alu)
@@ -1556,13 +1659,14 @@ def rear_end(m):
         spring("shock spring", top + d * 0.045, low - d * 0.040, 0.027, 0.0055, 10, m.spring)
 
     # the long guard that carries the plate, following the wheel
-    edge = curve_points(HUGGER, 16)
+    edge, spine = curve_points(HUGGER, 20), curve_points(HUGGER_SPINE, 20)
     rows = []
     for k in range(-5, 6):
         t = abs(k) / 5
         s = 1 if k >= 0 else -1
-        rows.append([clear_of_tyre(V(q.x + 0.006 * (1 - t * t), s * q.y * math.sin(t * math.pi / 2),
-                                     q.z + 0.030 * (1 - t * t)) + down, REAR_HUB, REAR_TYRE, 0.020) for q in edge])
+        rows.append([clear_of_tyre(V(a.x + (q.x - a.x) * t * t, s * q.y * math.sin(t * math.pi / 2),
+                                     a.z + (q.z - a.z) * t * t) + down, REAR_HUB, REAR_TYRE, 0.020)
+                     for q, a in zip(edge, spine)])
     grid_surface("mud guard", rows, m.matte, 0.006, core=(0.0, 0.0, 0.26), sharp=50)
     before = set(MODEL.objects)
     for s in (1, -1):
@@ -1573,7 +1677,7 @@ def rear_end(m):
          core=(0.1, 0.0, 0.65))
     sprung(before)
     top_edge, bottom_edge = (clear_of_tyre(q + down, REAR_HUB, REAR_TYRE, 0.040)
-                             for q in (V(-0.073, 0, 0.631), V(-0.125, 0, 0.545)))
+                             for q in (V(-0.118, 0, 0.636), V(-0.170, 0, 0.556)))
     up = (top_edge - bottom_edge).normalized()
     normal = V(-up.z, 0.0, up.x)
     centre = (top_edge + bottom_edge) / 2
@@ -1583,18 +1687,17 @@ def rear_end(m):
     for dy in (-0.082, 0.082):
         cyl("plate screw", centre + V(0, dy, 0) + up * 0.038, centre + V(0, dy, 0) + up * 0.038 + normal * 0.005, 0.006,
             m.alu, sides=8)
-    tip = clear_of_tyre(V(-0.262, 0.0, 0.396) + down, REAR_HUB, REAR_TYRE, 0.038)
+    tip = clear_of_tyre(V(-0.262, 0.0, 0.372) + down, REAR_HUB, REAR_TYRE, 0.028)
     box("reflector", tip, (0.014, 0.050, 0.022), m.reflector, (0, math.radians(38), 0), 0.004)
     box("guard block", tip + V(0.012, 0.0, 0.006), (0.022, 0.066, 0.034), m.matte, (0, math.radians(38), 0), 0.006)
     # rear indicators on their stalks
     before = set(MODEL.objects)
     for s in (1, -1):
-        root, tip = V(-0.078, s * 0.048, 0.678), V(-0.132, s * 0.120, 0.674)
-        tube("indicator stalk", [root, tip], 0.011, m.rubber, sides=10)
-        ellipsoid("rear indicator", V(-0.142, s * 0.142, 0.674), (0.022, 0.038, 0.018), m.smoke,
-                  (0, 0, s * math.radians(24)))
-        ellipsoid("indicator back", V(-0.130, s * 0.138, 0.674), (0.022, 0.030, 0.020), m.matte,
-                  (0, 0, s * math.radians(24)))
+        root, tip = V(-0.076, s * 0.040, 0.678), V(-0.108, s * 0.074, 0.678)
+        tube("indicator stalk", [root, tip], 0.014, m.rubber, sides=10)
+        turn = (0, 0, s * math.radians(14))
+        box("indicator back", V(-0.111, s * 0.096, 0.678), (0.024, 0.058, 0.026), m.matte, turn, 0.009)
+        box("rear indicator", V(-0.123, s * 0.099, 0.678), (0.010, 0.052, 0.019), m.smoke, turn, 0.004)
     sprung(before)
 
 
@@ -1717,9 +1820,14 @@ def shoot(scene, path):
     shot = Image.open(path).convert("RGBA")
     image = backdrop(*shot.size)
     alpha = shot.getchannel("A")
-    shadow = shot.convert("L").point(lambda v: 255 if v < 6 else 0)  # catcher pixels are pure black
-    soft = alpha.point(lambda a: int(a * 0.6) if a < 254 else a)
-    shot.putalpha(Image.composite(soft, alpha, shadow))
+    # a second, quick pass without the floor says which pixels are the bike and which are only its shadow
+    floor, samples = bpy.data.objects["floor"], scene.cycles.samples
+    floor.hide_render, scene.cycles.samples = True, 4
+    bpy.ops.render.render(write_still=True)
+    floor.hide_render, scene.cycles.samples = False, samples
+    bike = np.asarray(Image.open(path).convert("RGBA").getchannel("A"), float)
+    alpha = np.asarray(shot.getchannel("A"), float)
+    shot.putalpha(Image.fromarray((0.6 * alpha + 0.4 * np.minimum(alpha, bike)).round().astype(np.uint8)))
     image.alpha_composite(shot)
     image.convert("RGB").save(path)
 
